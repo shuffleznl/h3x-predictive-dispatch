@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import ast
+import json
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -166,8 +167,9 @@ def main() -> None:
             raise AssertionError(
                 f"usable capacity for {modules} modules differs by {deviation:.2f}%"
             )
-    if '"version": "0.2.17"' not in read(INTEGRATION / "manifest.json"):
-        raise AssertionError("manifest version must be 0.2.17")
+    release_version = json.loads(read(INTEGRATION / "manifest.json"))["version"]
+    if read(ROOT / "RELEASE_NOTES.md").splitlines()[0] != f"# Predictive Dispatch {release_version}":
+        raise AssertionError("manifest version must match the release notes")
     if "CONF_CONTROL_ENABLED: False" not in const_source:
         raise AssertionError("standalone coexistence build must default control to off")
     if "configured and configured.lower() != \"auto\"" not in coordinator_source:

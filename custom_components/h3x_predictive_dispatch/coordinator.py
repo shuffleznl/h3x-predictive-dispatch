@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import date, datetime, timedelta
 from typing import Any
 
@@ -53,6 +53,11 @@ from .const import (
     CONF_EV_CHARGING_THRESHOLD_W,
     CONF_EV_FORECAST_MODE,
     CONF_EV_POWER_ENTITY,
+    CONF_HEATING_SENSITIVITY,
+    CONF_LOAD_CALENDAR,
+    CONF_OUTDOOR_TEMPERATURE_ENTITY,
+    CONF_WEATHER_ENTITY,
+    OCPP_CHANNELS,
     CONF_FORECAST_RISK_PERCENTILE,
     CONF_GRID_CONNECTION_RATING,
     CONF_GRID_EXPORT_LIMIT_W,
@@ -150,6 +155,16 @@ from .solcast import (
     parse_solcast_forecasts,
     restore_solcast_forecasts,
 )
+from .site_forecast import (
+    ScheduledLoad,
+    WeatherHour,
+    finite_number,
+    parse_scheduled_loads,
+    parse_weather,
+    scheduled_power_w,
+    temperature_c,
+    weather_at,
+)
 from .tariff import TariffSettings, retail_price
 
 LOGGER = logging.getLogger(__name__)
@@ -159,6 +174,9 @@ FULL_CHARGE_SCHEDULE_STARTED_KEY = "periodic_full_charge_schedule_started_at"
 SOLCAST_CACHE_KEY = "solcast_forecast"
 SOLCAST_FETCHED_AT_KEY = "solcast_fetched_at"
 BATTERY_CAPACITY_ISSUE_ID = "battery_capacity_unconfirmed"
+OCPP_IDLE_STATES = frozenset({
+    "available", "preparing", "finishing", "reserved", "suspendedev", "suspendedevse",
+})
 PV_ORIENTATION_PROFILE: dict[str, tuple[float, float]] = {
     "N": (0.20, 0.0),
     "NE": (0.45, -4.0),
@@ -324,6 +342,10 @@ class H3XPredictiveDispatchCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._history_loader = RecorderHistoryLoader(hass)
         self._historical_observations = []
         self._history_loaded_at: datetime | None = None
+        self._history_sources: tuple = ()
+        self._weather_hours: list[WeatherHour] = []
+        self._scheduled_loads: list[ScheduledLoad] = []
+        self._site_input_status: dict[str, Any] = {}
         self._load_forecast_result: LoadForecast | None = None
         self._predictive_optimizer = PredictiveDispatchOptimizer()
         self._grid_import_average_power_w: float | None = None
@@ -437,6 +459,7 @@ class H3XPredictiveDispatchCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             await self._async_refresh_history()
             await self._async_refresh_grid_import_trend()
             await self._async_refresh_solcast_forecast()
+            await self._async_refresh_site_inputs(slots)
             decision = await self._compute_decision(slots)
         except Exception as err:  # pylint: disable=broad-except
             LOGGER.exception("Failed to compute arbitrage decision")
@@ -464,25 +487,90 @@ class H3XPredictiveDispatchCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """Refresh Recorder training data at most once per hour."""
         if str(self._option(CONF_LOAD_FORECAST_MODE)) != "historical":
             self._historical_observations = []
+            self._history_loaded_at = None
             return
+        _, _, grid_entities, _ = self._grid_import_measurement()
+        ev_mode = self._option(CONF_EV_FORECAST_MODE)
+        ev_entities = (
+            tuple(power for power, _ in self._ocpp_entities() if power)
+            if ev_mode == "ocpp"
+            else (str(self._option(CONF_EV_POWER_ENTITY)).strip(),) if ev_mode == "sensor" else ()
+        )
+        load_entity = str(self._option(CONF_LOAD_POWER_ENTITY)).strip()
+        battery = str(self._option(CONF_BATTERY_POWER_ENTITY)).strip()
+        _, pv, _ = self._solar_power_measurement()
+        pv = pv or str(self._option(CONF_SOLAR_POWER_ENTITY)).strip()
+        outdoor = str(self._option(CONF_OUTDOOR_TEMPERATURE_ENTITY)).strip()
+        days = int(float(self._option(CONF_LOAD_HISTORY_DAYS)))
+        balance = {
+            **dict.fromkeys(grid_entities, 1.0), battery: 1.0, pv: 1.0
+        } if grid_entities and battery and pv and len({*grid_entities, battery, pv}) == len(grid_entities) + 2 else {}
+        sources = (load_entity, tuple(balance), ev_entities, outdoor, days)
         now = dt_util.utcnow()
         if (
-            self._history_loaded_at is not None
+            sources == self._history_sources
+            and self._history_loaded_at is not None
             and now - self._history_loaded_at < timedelta(hours=1)
         ):
             return
-        load_entity = str(self._option(CONF_SHELLY_TOTAL_POWER_ENTITY)).strip()
-        if not load_entity:
-            load_entity = str(self._option(CONF_LOAD_POWER_ENTITY)).strip()
-        ev_entity = str(self._option(CONF_EV_POWER_ENTITY)).strip()
-        self._historical_observations = (
-            await self._history_loader.async_load_power_history(
-                load_entity,
-                days=int(float(self._option(CONF_LOAD_HISTORY_DAYS))),
-                ev_entity_id=ev_entity or None,
-            )
+        self._historical_observations = await self._history_loader.async_load_power_history(
+            load_entity if load_entity not in {
+                *grid_entities, str(self._option(CONF_SHELLY_TOTAL_POWER_ENTITY)).strip()
+            } else "",
+            days=days,
+            balance_entities=balance,
+            ev_entity_ids=tuple(entity for entity in ev_entities if entity),
+            outdoor_entity_id=outdoor,
         )
         self._history_loaded_at = now
+        self._history_sources = sources
+
+    async def _async_refresh_site_inputs(self, slots: list[PriceSlot]) -> None:
+        """Read HA's hourly weather forecast and the site's timed load events."""
+        self._weather_hours = []
+        self._scheduled_loads = []
+        weather = str(self._option(CONF_WEATHER_ENTITY)).strip()
+        calendar = str(self._option(CONF_LOAD_CALENDAR)).strip()
+        self._site_input_status = {
+            "weather_forecast_source": weather or None,
+            "weather_forecast_hours": 0,
+            "load_calendar_source": calendar or None,
+            "scheduled_load_events": 0,
+            "load_calendar_status": "unavailable" if calendar else "unconfigured",
+        }
+        if not slots:
+            return
+
+        async def service_data(domain: str, action: str, entity: str, **data: Any) -> dict:
+            if not entity:
+                return {}
+            try:
+                async with asyncio.timeout(12):
+                    response = await self.hass.services.async_call(
+                        domain, action, {"entity_id": entity, **data},
+                        blocking=True, return_response=True,
+                    )
+                return (response or {}).get(entity, {})
+            except (HomeAssistantError, TimeoutError, ValueError):
+                LOGGER.debug("Forecast input %s is unavailable", entity, exc_info=True)
+                return {}
+
+        hourly, events = await asyncio.gather(
+            service_data("weather", "get_forecasts", weather, type="hourly"),
+            service_data("calendar", "get_events", calendar,
+                         start_date_time=dt_util.utcnow().isoformat(),
+                         end_date_time=slots[-1].end.isoformat()),
+        )
+        state = self.hass.states.get(weather) if weather else None
+        unit = state.attributes.get("temperature_unit") if state else None
+        self._weather_hours = parse_weather(hourly.get("forecast") or [], unit)
+        self._scheduled_loads = parse_scheduled_loads(events.get("events") or [])
+        self._site_input_status.update(
+            weather_forecast_hours=len(self._weather_hours),
+            scheduled_load_events=len(self._scheduled_loads),
+        )
+        if "events" in events:
+            self._site_input_status["load_calendar_status"] = "ready"
 
     async def _async_refresh_grid_import_trend(self) -> None:
         """Derive recent grid import average and slope from Recorder history."""
@@ -971,7 +1059,7 @@ class H3XPredictiveDispatchCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         ev_mode = str(self._option(CONF_EV_FORECAST_MODE))
         ev_threshold_w = float(self._option(CONF_EV_CHARGING_THRESHOLD_W))
         ev_power_entity = str(self._option(CONF_EV_POWER_ENTITY)).strip()
-        ev_sensor_power_w = self._positive_power_state_w(ev_power_entity)
+        ev_sensor_power_w, ocpp_active, ocpp_unknown = self._ev_measurement()
         load_forecast = self._forecast_load(
             optimization_slots,
             load_power_w,
@@ -983,12 +1071,14 @@ class H3XPredictiveDispatchCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             load_forecast.bands[0].ev_w if load_forecast.bands else 0.0
         )
         active_ev_power_w = (
-            ev_sensor_power_w if ev_mode == "sensor" else forecast_ev_power_w
+            ev_sensor_power_w if ev_mode in {"sensor", "ocpp"} else forecast_ev_power_w
         )
         ev_charging_active = (
-            ev_mode != "off"
-            and active_ev_power_w is not None
-            and active_ev_power_w >= ev_threshold_w
+            ocpp_active or (
+                ev_mode != "off"
+                and active_ev_power_w is not None
+                and active_ev_power_w >= ev_threshold_w
+            )
         )
         ev_discharge_block_enabled = bool(
             self._option(CONF_BLOCK_DISCHARGE_WHILE_EV_CHARGING)
@@ -1045,12 +1135,15 @@ class H3XPredictiveDispatchCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             return expired
         load_power_w, load_source = self._home_load_power_w()
         solar_power_w, solar_entity, solar_measurement_source = self._solar_power_measurement()
-        if ev_mode == "sensor":
-            ev_sensor_power_w = self._positive_power_state_w(ev_power_entity)
-            if ev_discharge_block_enabled and ev_sensor_power_w is None and decision.action == "discharge":
+        if ev_mode in {"sensor", "ocpp"}:
+            ev_sensor_power_w, ocpp_active, ocpp_unknown = self._ev_measurement()
+            unknown = ocpp_unknown if ev_mode == "ocpp" else ev_sensor_power_w is None
+            if ev_discharge_block_enabled and unknown and decision.action == "discharge":
                 return self._idle_from(decision, "EV charging state unavailable after optimization")
             active_ev_power_w = ev_sensor_power_w
-            ev_charging_active = active_ev_power_w is not None and active_ev_power_w >= ev_threshold_w
+            ev_charging_active = ocpp_active or (
+                active_ev_power_w is not None and active_ev_power_w >= ev_threshold_w
+            )
             ev_discharge_block_active = ev_discharge_block_enabled and ev_charging_active
         excluded_ev_power_w = (
             min(max(active_ev_power_w or 0.0, 0.0), max(load_power_w or 0.0, 0.0))
@@ -1112,7 +1205,7 @@ class H3XPredictiveDispatchCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         decision.grid_import_average_power_w = self._grid_import_average_power_w
         decision.grid_charge_headroom_w = self._grid_charge_headroom_w(
             load_power_w=decision.load_power_w,
-            grid_import_power_w=decision.grid_import_power_w,
+            grid_import_power_w=decision.grid_net_power_w,
             grid_import_average_power_w=decision.grid_import_average_power_w,
         )
         decision.updated_at = now.isoformat()
@@ -1280,11 +1373,11 @@ class H3XPredictiveDispatchCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if decision.action == "discharge" and ev_discharge_block_active:
             return self._idle_from(
                 decision,
-                f"EV charging at {active_ev_power_w:.0f} W; battery discharge blocked",
+                "EV charging; battery discharge blocked",
             )
         if decision.action == "idle" and ev_discharge_block_active:
             decision.reason = (
-                f"EV charging at {active_ev_power_w:.0f} W; battery discharge "
+                f"EV charging; battery discharge "
                 f"blocked; {decision.reason}"
             )
 
@@ -1304,7 +1397,7 @@ class H3XPredictiveDispatchCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     f"{decision.reason}; grid limit reduced target power"
                 )
             if limited_power < float(self._option(CONF_MIN_ACTIVE_POWER_W)):
-                return self._idle_from(decision, "target below minimum active power")
+                return self._idle_from(decision, "grid limit reduced target below minimum active power")
             decision.target_power_w = limited_power
             decision.target_power_percent = self._power_to_percent(
                 decision.action, limited_power
@@ -1338,7 +1431,7 @@ class H3XPredictiveDispatchCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             load_power_w, _load_source = self._home_load_power_w()
         decision.grid_charge_headroom_w = self._grid_charge_headroom_w(
             load_power_w=load_power_w,
-            grid_import_power_w=decision.grid_import_power_w,
+            grid_import_power_w=decision.grid_net_power_w,
             grid_import_average_power_w=decision.grid_import_average_power_w,
         )
         decision.attributes.setdefault("grid_import_power_entity", grid_entity)
@@ -1396,6 +1489,23 @@ class H3XPredictiveDispatchCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         decision.attributes.setdefault(
             "solar_power_measurement_source", solar_source
         )
+        decision.load_power_w = load_power_w
+        if decision.soc is None:
+            decision.soc = self._state_float(str(self._option(CONF_SOC_ENTITY) or ""))
+        battery_w = self._power_state_w(str(self._option(CONF_BATTERY_POWER_ENTITY) or ""))
+        decision.attributes["measured_battery_power_w"] = battery_w
+        decision.attributes["grid_phase_power_w"] = [
+            self._fresh_grid_power_w(entity) for entity in self._grid_phase_entities()
+        ]
+        phase_headroom = self._phase_headroom_w("charge", battery_w or 0.0)
+        if phase_headroom is not None:
+            decision.grid_charge_headroom_w = min(
+                decision.grid_charge_headroom_w if decision.grid_charge_headroom_w is not None else phase_headroom,
+                phase_headroom,
+            )
+        if grid_net_power_w is None and any(grid_entity_ids):
+            decision.grid_charge_headroom_w = 0.0
+        decision.attributes.update(self._site_input_status)
         self._attach_ev_diagnostics(decision, load_power_w)
         decision.attributes.setdefault(
             "economic_grid_charge_power_w",
@@ -1422,13 +1532,21 @@ class H3XPredictiveDispatchCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         mode = str(self._option(CONF_EV_FORECAST_MODE))
         threshold_w = float(self._option(CONF_EV_CHARGING_THRESHOLD_W))
         entity_id = str(self._option(CONF_EV_POWER_ENTITY)).strip()
-        sensor_power_w = self._positive_power_state_w(entity_id)
-        active_power_w = sensor_power_w if mode == "sensor" else None
-        charging_active = (
-            mode != "off"
-            and active_power_w is not None
-            and active_power_w >= threshold_w
+        sensor_power_w, ocpp_active, ocpp_unknown = self._ev_measurement()
+        active_power_w = sensor_power_w if mode in {"sensor", "ocpp"} else None
+        charging_active = ocpp_active or (
+            active_power_w is not None and active_power_w >= threshold_w
         )
+        if mode == "ocpp":
+            decision.attributes["ocpp_input_status"] = (
+                "charging" if charging_active else "unavailable" if ocpp_unknown else "ready"
+            )
+            decision.attributes["ocpp_connectors"] = [
+                {"power_entity": power, "status_entity": status,
+                 "power_w": measured_w, "status": connector_status or None}
+                for power, status in self._ocpp_entities()
+                for measured_w, connector_status in (self._ocpp_connector_state(power, status),)
+            ]
         block_enabled = bool(
             self._option(CONF_BLOCK_DISCHARGE_WHILE_EV_CHARGING)
         )
@@ -1893,32 +2011,59 @@ class H3XPredictiveDispatchCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         }
 
     def _home_load_power_w(self) -> tuple[float | None, str]:
-        """Resolve the preferred house load power reading."""
-        total_entity = str(self._option(CONF_SHELLY_TOTAL_POWER_ENTITY)).strip()
-        total_power = self._positive_power_state_w(total_entity)
-        if total_power is not None:
-            return total_power, f"shelly_total:{total_entity}"
-
-        phase_entities = [
-            str(self._option(key)).strip()
-            for key in (
-                CONF_SHELLY_PHASE_A_POWER_ENTITY,
-                CONF_SHELLY_PHASE_B_POWER_ENTITY,
-                CONF_SHELLY_PHASE_C_POWER_ENTITY,
-            )
-            if str(self._option(key)).strip()
-        ]
-        phase_values = [self._positive_power_state_w(entity) for entity in phase_entities]
-        available_phases = [value for value in phase_values if value is not None]
-        if available_phases:
-            return sum(available_phases), "shelly_phases:" + ",".join(phase_entities)
-
-        fallback_entity = str(self._option(CONF_LOAD_POWER_ENTITY)).strip()
-        fallback_power = self._positive_power_state_w(fallback_entity)
-        if fallback_power is not None:
-            return fallback_power, f"fallback:{fallback_entity}"
-
+        """Resolve gross site load using signed PCC and AC-side measurements."""
+        _, grid_w, grid_entities, _ = self._grid_import_measurement()
+        battery_entity = str(self._option(CONF_BATTERY_POWER_ENTITY)).strip()
+        battery_w = self._power_state_w(battery_entity)
+        solar_w, solar_entity, _ = self._solar_power_measurement()
+        if (
+            grid_w is not None and battery_w is not None and solar_w is not None
+            and len({*grid_entities, battery_entity, solar_entity}) == len(grid_entities) + 2
+        ):
+            return max(grid_w + battery_w + solar_w, 0.0), "shelly_ac_power_balance"
+        fallback = str(self._option(CONF_LOAD_POWER_ENTITY)).strip()
+        grid_total = str(self._option(CONF_SHELLY_TOTAL_POWER_ENTITY)).strip()
+        if fallback and fallback not in {*grid_entities, grid_total}:
+            measured = self._positive_power_state_w(fallback)
+            if measured is not None:
+                return measured, f"gross_load_meter:{fallback}"
         return None, "unavailable"
+
+    def _ocpp_entities(self) -> tuple[tuple[str, str], ...]:
+        """Return the independently configured primary and visitor connectors."""
+        channels = (
+            (str(self._option(power_key)).strip(), str(self._option(status_key)).strip())
+            for power_key, status_key in OCPP_CHANNELS
+        )
+        return tuple(dict.fromkeys(channel for channel in channels if any(channel)))
+
+    def _ev_measurement(self) -> tuple[float | None, bool, bool]:
+        """Return measured power, confirmed charging, and uncertain connector state."""
+        mode = self._option(CONF_EV_FORECAST_MODE)
+        if mode != "ocpp":
+            return self._positive_power_state_w(str(self._option(CONF_EV_POWER_ENTITY)).strip()), False, False
+        powers = []
+        charging = False
+        connectors = self._ocpp_entities()
+        unknown = not connectors
+        for power_entity, status_entity in connectors:
+            power, status = self._ocpp_connector_state(power_entity, status_entity)
+            charging |= status == "charging"
+            if power is not None:
+                powers.append(power)
+            if status_entity:
+                known = status in OCPP_IDLE_STATES or status == "charging"
+                unknown |= not known and not (status == "occupied" and power is not None)
+            else:
+                unknown |= power is None
+        return sum(powers) if powers else None, charging, unknown
+
+    def _ocpp_connector_state(self, power_entity: str, status_entity: str) -> tuple[float | None, str]:
+        """Use explicit idle status to discard the previous session's retained watts."""
+        state = self.hass.states.get(status_entity) if status_entity else None
+        status = str(state.state).strip().lower() if state else ""
+        power = 0.0 if status in OCPP_IDLE_STATES else self._positive_power_state_w(power_entity)
+        return power, status
 
     def _grid_import_measurement(
         self,
@@ -1927,7 +2072,7 @@ class H3XPredictiveDispatchCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         configured_entity = str(
             self._option(CONF_GRID_IMPORT_POWER_ENTITY)
         ).strip()
-        configured_power = self._power_state_w(configured_entity)
+        configured_power = self._fresh_grid_power_w(configured_entity)
         if configured_power is not None:
             return (
                 max(configured_power, 0.0),
@@ -1937,17 +2082,7 @@ class H3XPredictiveDispatchCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             )
 
         total_entity = str(self._option(CONF_SHELLY_TOTAL_POWER_ENTITY)).strip()
-        autodetected_entity = self._autodetected_shelly_grid_entity()
-        autodetected_power = self._power_state_w(autodetected_entity)
-        if autodetected_power is not None:
-            return (
-                max(autodetected_power, 0.0),
-                autodetected_power,
-                (autodetected_entity,),
-                "shelly_total_autodetected",
-            )
-
-        total_power = self._power_state_w(total_entity)
+        total_power = self._fresh_grid_power_w(total_entity)
         if total_power is not None:
             return (
                 max(total_power, 0.0),
@@ -1956,16 +2091,21 @@ class H3XPredictiveDispatchCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 "shelly_total_fallback",
             )
 
-        phase_entities = tuple(
-            str(self._option(key)).strip()
-            for key in (
-                CONF_SHELLY_PHASE_A_POWER_ENTITY,
-                CONF_SHELLY_PHASE_B_POWER_ENTITY,
-                CONF_SHELLY_PHASE_C_POWER_ENTITY,
-            )
+        autodetected_entity = (
+            self._autodetected_shelly_grid_entity() if not (configured_entity or total_entity) else ""
         )
-        if all(phase_entities):
-            phase_values = [self._power_state_w(entity) for entity in phase_entities]
+        autodetected_power = self._fresh_grid_power_w(autodetected_entity)
+        if autodetected_power is not None:
+            return (
+                max(autodetected_power, 0.0),
+                autodetected_power,
+                (autodetected_entity,),
+                "shelly_total_autodetected",
+            )
+
+        phase_entities = self._grid_phase_entities()
+        if all(phase_entities) and len(set(phase_entities)) == 3:
+            phase_values = [self._fresh_grid_power_w(entity) for entity in phase_entities]
             if all(value is not None for value in phase_values):
                 net_power = sum(value or 0.0 for value in phase_values)
                 return (
@@ -1981,6 +2121,22 @@ class H3XPredictiveDispatchCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             if entity
         )
         return None, None, unavailable, "shelly_meter_unavailable"
+
+    def _grid_phase_entities(self) -> tuple[str, ...]:
+        return tuple(
+            str(self._option(key) or "").strip()
+            for key in (CONF_SHELLY_PHASE_A_POWER_ENTITY, CONF_SHELLY_PHASE_B_POWER_ENTITY, CONF_SHELLY_PHASE_C_POWER_ENTITY)
+        )
+
+    def _fresh_grid_power_w(self, entity: str) -> float | None:
+        value = self._power_state_w(entity)
+        if value is None:
+            return None
+        state = self.hass.states.get(entity)
+        report = getattr(state, "last_reported", None)
+        if report is not None and (dt_util.utcnow() - report).total_seconds() > 180:
+            return None
+        return value
 
     def _autodetected_shelly_grid_entity(self) -> str:
         """Find a clearly named Shelly total active-power sensor."""
@@ -2009,13 +2165,13 @@ class H3XPredictiveDispatchCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             )
             if isinstance(timestamp, datetime):
                 reported_at.append(timestamp)
-        normalized = [self._power_state_w(entity_id) for entity_id in entity_ids]
+        normalized = [self._fresh_grid_power_w(entity_id) for entity_id in entity_ids]
         signed_w = (
             sum(value for value in normalized if value is not None)
             if normalized and all(value is not None for value in normalized)
             else None
         )
-        latest_report = max(reported_at) if reported_at else None
+        latest_report = min(reported_at) if reported_at else None
         age_seconds = (
             max((dt_util.utcnow() - dt_util.as_utc(latest_report)).total_seconds(), 0.0)
             if latest_report is not None
@@ -2106,17 +2262,44 @@ class H3XPredictiveDispatchCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self._historical_observations,
             ev_mode=ev_mode,
             ev_threshold_w=ev_threshold_w,
+            local_timezone=dt_util.DEFAULT_TIME_ZONE,
+        )
+        outdoor = str(self._option(CONF_OUTDOOR_TEMPERATURE_ENTITY)).strip()
+        outdoor_state = self.hass.states.get(outdoor) if outdoor else None
+        current_temp = temperature_c(
+            outdoor_state.state, outdoor_state.attributes.get("unit_of_measurement")
+        ) if outdoor_state else None
+        temperature_adjustments = forecaster.temperature_adjustments(
+            future_slots, self._weather_hours, current_temp,
+            float(self._option(CONF_HEATING_SENSITIVITY)),
+        )
+        current_planned_w = (
+            scheduled_power_w(self._scheduled_loads, future_slots[0].start, future_slots[0].end)
+            if future_slots else 0.0
+        )
+        baseline_w = (
+            max(current_load_w - current_planned_w, 0.0)
+            if current_load_w is not None else None
         )
         forecast = forecaster.forecast(
             future_slots,
-            current_load_w=current_load_w,
+            current_load_w=baseline_w,
             current_ev_w=current_ev_power_w,
+            temperature_adjustments_w=temperature_adjustments,
         )
+        for index, slot in enumerate(future_slots):
+            planned_w = scheduled_power_w(self._scheduled_loads, slot.start, slot.end)
+            if planned_w and (index > 0 or current_load_w is None):
+                band = forecast.bands[index]
+                forecast.bands[index] = replace(
+                    band, p10_w=band.p10_w + planned_w,
+                    p50_w=band.p50_w + planned_w, p90_w=band.p90_w + planned_w,
+                )
         if current_load_w is not None and forecast.bands:
             current = max(current_load_w, 0.0)
             if ev_mode == "off":
                 active_ev_w = 0.0
-            elif ev_mode == "sensor":
+            elif ev_mode in {"sensor", "ocpp"}:
                 measured_ev_w = min(max(current_ev_power_w or 0.0, 0.0), current)
                 active_ev_w = (
                     measured_ev_w
@@ -2170,9 +2353,13 @@ class H3XPredictiveDispatchCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 slot,
                 now if index == 0 else None,
             )
+            midpoint = slot.start + (slot.end - slot.start) / 2
+            weather_hour = weather_at(self._weather_hours, midpoint)
             serialized.append(
                 {
                     **self._serialize_price_slot(slot),
+                    "temperature_c": weather_hour.temperature_c if weather_hour else None,
+                    "cloud_cover_percent": weather_hour.cloud_cover if weather_hour else None,
                     "power_w": round(band.p50_w, 1),
                     "p10_w": round(band.p10_w, 1),
                     "p50_w": round(band.p50_w, 1),
@@ -2456,6 +2643,17 @@ class H3XPredictiveDispatchCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if not panel_enabled:
             scaled = [0.0 for _slot in future_slots]
             source = "disabled_panel_config"
+        for index, slot in enumerate(future_slots):
+            hour = weather_at(self._weather_hours, slot.start + (slot.end - slot.start) / 2)
+            if hour and hour.cloud_cover is not None and panel_enabled:
+                cloud_factor = 1 - 0.75 * (hour.cloud_cover / 100) ** 2
+                # Fade today's SMA calibration so it does not carry clouds into tomorrow.
+                weather_w = raw_forecast[index] * cloud_factor
+                near_term = max(1 - (slot.start - future_slots[0].start).total_seconds() / 7200, 0)
+                weighted_w = scaled[index] * near_term + weather_w * (1 - near_term)
+                scaled[index] = min(weighted_w, limit_w) if limit_w > 0 else weighted_w
+        if panel_enabled and any(hour.cloud_cover is not None for hour in self._weather_hours):
+            source += "_weather_cloud_cover"
         panel_bands = self._solar_forecast_bands(scaled, source=source)
 
         selected_source = str(self._option(CONF_SOLAR_FORECAST_SOURCE))
@@ -2657,20 +2855,47 @@ class H3XPredictiveDispatchCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         grid_import_average_power_w: float | None,
     ) -> float:
         """Limit battery power to avoid exceeding configured grid connection limits."""
-        load_power = max(load_power_w or 0.0, 0.0)
+        _, net_w, entities, _ = self._grid_import_measurement()
+        if net_w is None and any(entities):
+            return 0.0
+        battery_w = self._power_state_w(str(self._option(CONF_BATTERY_POWER_ENTITY) or "")) or 0.0
         if action == "charge":
-            charge_headroom_w = self._grid_charge_headroom_w(
+            headroom = self._grid_charge_headroom_w(
                 load_power_w=load_power_w,
-                grid_import_power_w=grid_import_power_w,
+                grid_import_power_w=net_w if net_w is not None else grid_import_power_w,
                 grid_import_average_power_w=grid_import_average_power_w,
             )
-            if charge_headroom_w is not None:
-                return min(target_power_w, charge_headroom_w)
+            if headroom is None and self._grid_connection_limit_w() > 0:
+                return 0.0
         elif action == "discharge":
             export_limit = self._grid_export_limit_w()
-            if export_limit > 0:
-                return min(target_power_w, max(export_limit + load_power, 0.0))
-        return target_power_w
+            baseline = net_w + battery_w if net_w is not None else 0.0
+            headroom = max(export_limit + baseline, 0.0) if export_limit > 0 else None
+        else:
+            return target_power_w
+
+        phase_limit = self._phase_headroom_w(action, battery_w)
+        limits = [limit for limit in (headroom, phase_limit) if limit is not None]
+        return min([target_power_w, *limits])
+
+    def _phase_headroom_w(self, action: str, battery_w: float) -> float | None:
+        """Guard active power on each measured phase for balanced H3X dispatch."""
+        entities = self._grid_phase_entities()
+        if not any(entities):
+            return None
+        if not all(entities) or len(set(entities)) != 3:
+            return 0.0
+        values = [self._fresh_grid_power_w(entity) for entity in entities]
+        if any(value is None for value in values):
+            return 0.0
+        # Nominal watts with a 5% margin. The installation still needs hardware protection.
+        cap_w = self._grid_connection_limit_w() * 0.95 / 3
+        if cap_w <= 0:
+            return 0.0
+        baseline = [value + battery_w / 3 for value in values]
+        if action == "charge":
+            return max((cap_w - max(baseline)) * 3, 0.0)
+        return max((cap_w + min(baseline)) * 3, 0.0)
 
     def _grid_charge_headroom_w(
         self,
@@ -2686,7 +2911,7 @@ class H3XPredictiveDispatchCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         has_load_power = load_power_w is not None
         grid_readings = [
-            max(value, 0.0)
+            value
             for value in (grid_import_power_w, grid_import_average_power_w)
             if value is not None
         ]
@@ -2699,7 +2924,9 @@ class H3XPredictiveDispatchCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 -(measured_battery_w or 0.0)
                 if grid_import_power_w is not None else 0.0
             )
-            return max(import_limit - max(grid_readings) + adjustment_w, 0.0)
+            # A clipped zero average would otherwise erase demonstrable PV export.
+            effective_grid_w = max(grid_readings) if grid_import_average_power_w else grid_readings[0]
+            return max(import_limit - effective_grid_w + adjustment_w, 0.0)
         if has_load_power:
             return max(import_limit - max(load_power_w or 0.0, 0.0), 0.0)
         return None
@@ -2837,15 +3064,27 @@ class H3XPredictiveDispatchCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         state = self.hass.states.get(entity_id)
         if state is None or state.state in {STATE_UNKNOWN, STATE_UNAVAILABLE, ""}:
             return None
-        try:
-            return float(state.state)
-        except (TypeError, ValueError):
-            return None
+        return finite_number(state.state)
 
     async def _apply_decision(self, decision: Decision) -> None:
         """Apply the control decision through Home Assistant entity services."""
         try:
             self._stabilize_runtime_action(decision)
+            if decision.action in {"charge", "discharge"} and (
+                decision.attributes.get("runtime_hysteresis_applied")
+                or "grid_import_measurement_source" in decision.attributes
+            ):
+                capped = self._apply_grid_limit(
+                    decision.action, decision.target_power_w,
+                    load_power_w=decision.load_power_w,
+                    grid_import_power_w=decision.grid_import_power_w,
+                    grid_import_average_power_w=decision.grid_import_average_power_w,
+                )
+                if capped < float(self._option(CONF_MIN_ACTIVE_POWER_W)):
+                    self._idle_from(decision, "live grid limit requires idle")
+                else:
+                    decision.target_power_w = capped
+                    decision.target_power_percent = self._power_to_percent(decision.action, capped)
             await self._set_soc_limits(decision)
             if decision.action in {"charge", "discharge"}:
                 await self._set_ems_mode(str(self._option(CONF_USER_EMS_MODE)))

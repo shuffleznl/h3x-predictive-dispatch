@@ -18,6 +18,7 @@ from .const import (
     CONF_PERIODIC_FULL_CHARGE_ENABLED,
     DASHBOARD_ENTITY_OBJECT_IDS,
     DOMAIN,
+    NAME,
 )
 from .coordinator import H3XPredictiveDispatchCoordinator
 
@@ -96,7 +97,7 @@ class H3XPredictiveDispatchSwitch(CoordinatorEntity[H3XPredictiveDispatchCoordin
             self.entity_id = f"switch.{object_id}"
         self._attr_device_info = {
             "identifiers": {(DOMAIN, entry.entry_id)},
-            "name": "Pylontech H3X Predictive Dispatch",
+            "name": NAME,
             "manufacturer": "Local",
             "model": "Predictive Energy Optimizer",
         }

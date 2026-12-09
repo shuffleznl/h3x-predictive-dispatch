@@ -58,21 +58,10 @@ def main():
     assert "pylontech_h3x_bridge" not in dashboard
     assert "force_charge" not in dashboard
     assert "readback_raw" not in dashboard
-    entities = set(
-        re.findall(r"(?:sensor|number|select)\.fh3x15khy3peu_[a-z0-9_]+", dashboard)
-    )
-    assert entities == {
-        "select.fh3x15khy3peu_ems_mode",
-        "number.fh3x15khy3peu_charge_discharge_power_reference",
-        "number.fh3x15khy3peu_charge_limit_soc",
-        "number.fh3x15khy3peu_on_grid_eps_reserve_soc",
-        "sensor.fh3x15khy3peu_battery_level",
-        "sensor.fh3x15khy3peu_battery_power",
-        "sensor.fh3x15khy3peu_battery_current",
-        "sensor.fh3x15khy3peu_bms_temperature",
-        "sensor.fh3x15khy3peu_bms_module_count",
-        "sensor.fh3x15khy3peu_battery_capacity",
-    }
+    assert "/config/integrations/integration/pylontech_fh3x" in dashboard
+    assert "sensor.pylontech_h3x_predictive_dispatch_measured_battery_power" in dashboard
+    assert "sensor.pylontech_h3x_predictive_dispatch_battery_soc" in dashboard
+    assert not re.search(r"(?:sensor|number|select)\.fh3x15khy3peu_", dashboard)
     print("official backend and dashboard contract validated")
 
 

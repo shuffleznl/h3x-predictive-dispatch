@@ -3,6 +3,7 @@
 import importlib
 import sys
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
@@ -170,6 +171,74 @@ class OfficialControlTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(configuration.system_capacity_kwh, 30.72)
         self.assertEqual(configuration.usable_capacity_kwh, 29.17)
         self.assertIsNone(configuration.warning)
+
+    def test_shelly_site_balance_and_tightest_phase(self):
+        now = datetime.now(timezone.utc)
+        self.options.update(module.DEFAULTS | self.options)
+        self.options.update({
+            "grid_import_power_entity": "sensor.pcc",
+            "battery_power_entity": "sensor.battery",
+            "solar_power_entity": "sensor.pv",
+            "grid_connection_rating": "3x40 A",
+            "shelly_phase_a_power_entity": "sensor.phase_a",
+            "shelly_phase_b_power_entity": "sensor.phase_b",
+            "shelly_phase_c_power_entity": "sensor.phase_c",
+        })
+        for key, value in {
+            "pcc": 4000, "battery": -2000, "pv": 1500,
+            "phase_a": 8600, "phase_b": -2500, "phase_c": -2100,
+        }.items():
+            self.states[f"sensor.{key}"] = SimpleNamespace(
+                state=str(value), attributes={"unit_of_measurement": "W"}, last_reported=now,
+            )
+        self.assertEqual(self.coordinator._home_load_power_w(), (3500, "shelly_ac_power_balance"))
+        # L1 allows less than 2.5 kW of balanced charging despite ample aggregate headroom.
+        self.assertAlmostEqual(self.coordinator._phase_headroom_w("charge", -2000), 2420)
+        self.states["sensor.phase_c"].last_reported = now - timedelta(minutes=4)
+        self.assertEqual(self.coordinator._phase_headroom_w("charge", -2000), 0)
+
+    def test_ocpp_status_and_two_power_streams(self):
+        self.options.update(module.DEFAULTS | self.options)
+        self.options.update({
+            "ev_forecast_mode": "ocpp",
+            "ocpp_primary_power": "sensor.webasto_power",
+            "ocpp_primary_status": "sensor.webasto_status",
+            "ocpp_visitor_power": "sensor.halo_power",
+            "ocpp_visitor_status": "sensor.halo_status",
+        })
+        for name, value, attrs in (
+            ("webasto_power", "6.5", {"unit_of_measurement": "kW"}),
+            ("webasto_status", "Charging", {}),
+            ("halo_power", "3500", {"unit_of_measurement": "W"}),
+            ("halo_status", "Charging", {}),
+        ):
+            self.states[f"sensor.{name}"] = SimpleNamespace(state=value, attributes=attrs)
+        self.assertEqual(self.coordinator._ev_measurement(), (10000, True, False))
+        self.states["sensor.webasto_power"].state = "unavailable"
+        self.assertEqual(self.coordinator._ev_measurement(), (3500, True, False))
+        self.states["sensor.webasto_status"].state = "unavailable"
+        self.assertEqual(self.coordinator._ev_measurement(), (3500, True, True))
+        self.states["sensor.halo_status"].state = "Available"
+        self.assertEqual(self.coordinator._ev_measurement(), (0, False, True))
+
+    def test_recorder_balance_keeps_export_sign_and_rejects_partial_intervals(self):
+        start = datetime(2026, 12, 9, 15, tzinfo=timezone.utc)
+        missing_pv = start + timedelta(minutes=5)
+        loader = module.RecorderHistoryLoader(self.coordinator.hass)
+        series = {
+            "sensor.pcc": {start: -1500, missing_pv: 3000},
+            "sensor.battery": {start: -500, missing_pv: -500},
+            "sensor.pv": {start: 4000},
+            "sensor.webasto_power": {start: 500},
+            "sensor.halo_power": {},
+        }
+        rows = loader._join_demand(
+            series, dict.fromkeys(("sensor.pcc", "sensor.battery", "sensor.pv"), 1.0),
+            ("sensor.webasto_power", "sensor.halo_power"), "",
+        )
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0].load_w, 2000)
+        self.assertIsNone(rows[0].ev_w)
 
     async def test_setup_merges_real_stored_options_without_resetting_settings(self):
         reference = {

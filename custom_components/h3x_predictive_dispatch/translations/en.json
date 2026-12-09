@@ -13,6 +13,14 @@
           "strategy_profile": "Strategy profile",
           "load_forecast_mode": "Load forecast mode",
           "load_history_days": "Load history window days",
+          "ocpp_primary_power": "OCPP primary charger active import power",
+          "ocpp_primary_status": "OCPP primary connector status",
+          "ocpp_visitor_power": "OCPP visitor charger active import power",
+          "ocpp_visitor_status": "OCPP visitor connector status",
+          "weather_entity": "Hourly weather forecast entity",
+          "outdoor_temperature_entity": "Outdoor temperature sensor",
+          "heating_sensitivity_w_per_c": "Heating sensitivity (W per °C, 0 learns from history)",
+          "load_calendar": "Additional load calendar",
           "ev_forecast_mode": "EV forecast mode",
           "ev_power_entity": "EV charger power sensor entity",
           "ev_charging_threshold_w": "EV detection threshold W",
@@ -94,6 +102,9 @@
       }
     },
     "error": {
+      "invalid_entity_domain": "Enter a Home Assistant entity ID with the expected domain.",
+      "duplicate_ocpp_entity": "Choose a separate entity for each charger.",
+      "ocpp_connector_required": "Enter the primary OCPP connector status or active import-power entity.",
       "soc_range": "Maximum SOC must be higher than minimum and reserve SOC.",
       "full_charge_threshold_above_target": "The SOC counted as full must be less than or equal to the periodic full-charge target SOC.",
       "capacity_module_mismatch": "Battery capacity must match the configured Force H3 module count.",
@@ -118,6 +129,14 @@
           "strategy_profile": "Strategy profile",
           "load_forecast_mode": "Load forecast mode",
           "load_history_days": "Load history window days",
+          "ocpp_primary_power": "OCPP primary charger active import power",
+          "ocpp_primary_status": "OCPP primary connector status",
+          "ocpp_visitor_power": "OCPP visitor charger active import power",
+          "ocpp_visitor_status": "OCPP visitor connector status",
+          "weather_entity": "Hourly weather forecast entity",
+          "outdoor_temperature_entity": "Outdoor temperature sensor",
+          "heating_sensitivity_w_per_c": "Heating sensitivity (W per °C, 0 learns from history)",
+          "load_calendar": "Additional load calendar",
           "ev_forecast_mode": "EV forecast mode",
           "ev_power_entity": "EV charger power sensor entity",
           "ev_charging_threshold_w": "EV detection threshold W",
@@ -201,6 +220,8 @@
   },
   "entity": {
     "sensor": {
+      "battery_soc": {"name": "Battery state of charge"},
+      "measured_battery_power": {"name": "Measured battery power"},
       "decision": {
         "name": "Decision"
       },

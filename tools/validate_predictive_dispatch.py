@@ -192,13 +192,44 @@ def validate_night_charge_export_threshold() -> None:
 
 def validate_grid_limit() -> None:
     """High household demand must reduce the feasible charge set."""
-    high_load_slots = slots([0.03] * 8 + [0.40] * 8, load_w=16000.0)
+    near_limit = slots([0.03] * 8 + [0.40] * 8, load_w=13000.0)
     result = PredictiveDispatchOptimizer().optimize(
-        high_load_slots,
+        near_limit,
         settings(initial_energy_kwh=8.0, terminal_energy_kwh=8.0),
     )
+    assert len(result.schedule) == len(near_limit)
+    assert any(row.action == "charge" for row in result.schedule)
     for row in result.schedule:
         assert row.load_p90_w + max(row.target_power_w, 0.0) <= 17500.0 + 1e-6
+
+    overload = slots([0.03] * 8 + [0.40] * 8, load_w=34000.0)
+    result = PredictiveDispatchOptimizer().optimize(
+        overload,
+        settings(initial_energy_kwh=20.0, terminal_energy_kwh=5.0),
+    )
+    assert len(result.schedule) == len(overload)
+    assert all(row.action != "charge" for row in result.schedule)
+    assert any(row.action == "discharge" for row in result.schedule)
+
+
+def validate_site_forecast() -> None:
+    """Combine the cold-weather rise and a partially overlapping timed heater."""
+    weather = load_module("site_forecast")
+    future = slots([0.1, 0.1, 0.1])
+    start = future[0].start
+    hours = weather.parse_weather([
+        {"datetime": start.isoformat(), "temperature": 32, "cloud_coverage": 95},
+    ], "°F")
+    assert hours[0].temperature_c == 0
+    adjustments = HistoricalLoadForecaster([]).temperature_adjustments(future, hours, 10, 300)
+    assert adjustments == [3000, 3000, 3000]
+    loads = weather.parse_scheduled_loads([
+        {"start": (start + timedelta(minutes=5)).isoformat(), "end": future[0].end.isoformat(),
+         "summary": "Barn heater | 9 kW"},
+        {"start": start.date().isoformat(), "end": start.date().isoformat(), "summary": "Holiday | 9 kW"},
+    ])
+    assert len(loads) == 1
+    assert weather.scheduled_power_w(loads, start, future[0].end) == 6000
 
 
 def validate_ev_detection() -> None:
@@ -392,6 +423,7 @@ def main() -> None:
     validate_night_charge_for_morning_peak()
     validate_night_charge_export_threshold()
     validate_grid_limit()
+    validate_site_forecast()
     validate_ev_detection()
     validate_ev_sensor_threshold()
     validate_ev_discharge_block()

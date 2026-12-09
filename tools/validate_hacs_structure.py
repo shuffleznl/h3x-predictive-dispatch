@@ -59,17 +59,25 @@ def main() -> None:
         raise AssertionError("manifest issue tracker points to the wrong repository")
 
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
-    if "https://github.com/pylontech-sw/HA-pylontech-force-H3X" not in readme:
+    if "https://github.com/Pylontech-Research/HA-pylontech-force-H3X" not in readme:
         raise AssertionError("README must link to the official Pylontech repository")
     if "pylontech-fh3x-bridge" in readme:
         raise AssertionError("README still links to the old bridge repository name")
 
+    assert manifest["categories"] == ["energy.solar_batteries"]
+    assert manifest["connectivity"] == ["cloud"]
+    assert manifest["integration_type"] == "service"
+    assert "<!-- ha-marketplace:exclude-start -->" in readme
+    assert "<!-- ha-marketplace:exclude-end -->" in readme
+    assert "marketplace_repository/" in readme
     hacs = load_json(ROOT / "hacs.json")
+    assert hacs["name"] == manifest["name"]
     if not hacs.get("render_readme"):
         raise AssertionError("hacs.json must render README.md")
 
     for path in (
         ROOT / "README.md",
+        custom_components / DOMAIN / "brand" / "icon.png",
         custom_components / DOMAIN / "dashboards" / "h3x-predictive-dispatch.yaml",
         custom_components / DOMAIN / "strings.json",
         custom_components / DOMAIN / "translations" / "en.json",

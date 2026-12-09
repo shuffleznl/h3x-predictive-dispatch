@@ -152,62 +152,25 @@ def main() -> None:
             validate_optional_translator(child, guarded)
 
     validate_optional_translator(dashboard)
-    if "Shelly Pro 3EM grid trend and limits" not in source:
-        raise AssertionError("dashboard must identify the Shelly grid source")
+    assert [view["title"] for view in dashboard["views"]] == [
+        "Overview", "Forecast", "Controls & diagnostics",
+    ]
+    assert dashboard["title"] == DEVICE_NAME
     required = (
-        "title: H3X Predictive Dispatch",
-        "sensor.pylontech_h3x_predictive_dispatch_decision",
-        "sensor.pylontech_h3x_predictive_dispatch_baseline_grid_cost",
-        "sensor.pylontech_h3x_predictive_dispatch_optimized_grid_cost",
-        "select.pylontech_h3x_predictive_dispatch_load_forecast_mode",
-        "select.pylontech_h3x_predictive_dispatch_ev_forecast_mode",
-        "switch.pylontech_h3x_predictive_dispatch_ev_discharge_block",
-        "number.pylontech_h3x_predictive_dispatch_ev_detection_threshold",
-        "sensor.pylontech_h3x_predictive_dispatch_ev_charger_power",
-        "sensor.pylontech_h3x_predictive_dispatch_battery_supported_load_power",
-        "sensor.pylontech_h3x_predictive_dispatch_ev_discharge_status",
-        "switch.pylontech_h3x_predictive_dispatch_automatic_control",
-        "select.pylontech_h3x_predictive_dispatch_solar_forecast_source",
-        "switch.pylontech_h3x_predictive_dispatch_dutch_retail_tariff",
-        "number.pylontech_h3x_predictive_dispatch_forecast_risk_percentile",
-        "number.pylontech_h3x_predictive_dispatch_minimum_action_duration",
+        "type: energy-distribution",
         "type: history-graph",
-        "attribute: solcast_fetched_at",
-        "sensor.pylontech_h3x_predictive_dispatch_grid_import_power",
-        "sensor.pylontech_h3x_predictive_dispatch_grid_import_15_minute_average",
-        "sensor.pylontech_h3x_predictive_dispatch_grid_import_trend",
-        "sensor.pylontech_h3x_predictive_dispatch_grid_net_power",
+        "type: markdown",
+        "dispatch_plan",
+        "weather_forecast_hours",
+        "scheduled_load_events",
+        "phase_a_power_w",
+        "phase_b_power_w",
+        "phase_c_power_w",
+        "sensor.pylontech_h3x_predictive_dispatch_battery_soc",
+        "sensor.pylontech_h3x_predictive_dispatch_measured_battery_power",
         "sensor.pylontech_h3x_predictive_dispatch_grid_charge_headroom",
-        "sensor.pylontech_h3x_predictive_dispatch_grid_diagnostics_status",
-        "select.pylontech_h3x_predictive_dispatch_grid_connection_rating",
-        "sensor.pylontech_h3x_predictive_dispatch_grid_connection_capacity",
-        "select.pylontech_h3x_predictive_dispatch_battery_circuit_rating",
-        "sensor.pylontech_h3x_predictive_dispatch_battery_circuit_capacity",
-        "number.pylontech_h3x_predictive_dispatch_battery_circuit_limit",
-        "sensor.pylontech_h3x_predictive_dispatch_forecast_load_power",
-        "sensor.pylontech_h3x_predictive_dispatch_forecast_solar_power",
-        "sensor.pylontech_h3x_predictive_dispatch_economic_grid_charge_power",
-        "sensor.pylontech_h3x_predictive_dispatch_live_solar_surplus_power",
-        "number.pylontech_h3x_predictive_dispatch_grid_import_limit",
-        "number.pylontech_h3x_predictive_dispatch_grid_export_limit",
-        "attribute: forecast_power_slot_start",
-        "attribute: measurement_source",
-        "attribute: input_status",
-        "attribute: source_last_reported",
-        "attribute: source_age_seconds",
-        "attribute: autodetected_candidates",
-        "attribute: candidate_states",
-        "attribute: active_profile_description",
-        "Strategy profile guide",
-        "Configure Shelly grid source",
-        "/config/integrations/integration/h3x_predictive_dispatch",
-        "Load forecast, next interval",
-        "Solar forecast, next interval",
-        "Forecast load over full horizon",
-        "Forecast solar over full horizon",
-        "Active or next charge",
-        "Price assumptions",
-        "EV charging policy",
+        "switch.pylontech_h3x_predictive_dispatch_automatic_control",
+        "/config/integrations/integration/ocpp",
     )
     for token in required:
         if token not in source:
@@ -230,40 +193,12 @@ def main() -> None:
             "dashboard references entities not created by the integration: "
             f"{sorted(unknown_entities)}"
         )
-    for forbidden in (
-        "custom:apexcharts-card",
-        "type: markdown",
-        "<table",
-        "<tr>",
-        "attribute: economic_grid_charge_w",
-        "attribute: live_surplus_w",
-        "attribute: economic_grid_charge_power_w",
-        "attribute: live_solar_surplus_power_w",
-        "attribute: grid_net_power_w",
-        "attribute: grid_import_power_w",
-        "attribute: grid_import_average_power_w",
-        "attribute: grid_import_trend_w_per_min",
-        "attribute: grid_charge_headroom_w",
-        "Current-slot load forecast",
-        "Current-slot solar forecast",
-    ):
-        if forbidden in source:
-            raise AssertionError(f"dashboard still uses unsupported {forbidden!r}")
-
-    measured_history = source.split(
-        "title: Measured home load and SMA PV history", 1
-    )[1].split("- type: history-graph", 1)[0]
-    if "forecast_load_power" in measured_history or "forecast_solar_power" in measured_history:
-        raise AssertionError("rolling forecast snapshots must not be charted as history")
-
-    planned_actions = source.split("heading: Planned actions", 1)[1].split(
-        "entity: sensor.pylontech_h3x_predictive_dispatch_planned_charge_energy",
-        1,
-    )[0]
-    if "type: attribute" in planned_actions:
-        raise AssertionError(
-            "planned action rows must use their own entities for correct more-info navigation"
-        )
+    if "custom:" in source:
+        raise AssertionError("dashboard must render with native Home Assistant cards")
+    for section in dashboard["views"][0]["sections"]:
+        for card in section["cards"]:
+            if card["type"] == "history-graph":
+                assert all("forecast_" not in entity["entity"] for entity in card["entities"])
 
 
 if __name__ == "__main__":

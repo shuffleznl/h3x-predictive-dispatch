@@ -1,12 +1,25 @@
 {
   "domain": "h3x_predictive_dispatch",
   "name": "Pylontech H3X Predictive Dispatch",
-  "after_dependencies": ["nordpool", "pylontech_fh3x", "recorder"],
-  "codeowners": ["@shufflez", "@shuffleznl", "@openai"],
+  "after_dependencies": [
+    "nordpool",
+    "pylontech_fh3x",
+    "recorder"
+  ],
+  "categories": [
+    "energy.solar_batteries"
+  ],
+  "codeowners": [
+    "@shuffleznl"
+  ],
   "config_flow": true,
+  "connectivity": [
+    "cloud"
+  ],
   "documentation": "https://github.com/shuffleznl/h3x-predictive-dispatch",
+  "integration_type": "service",
   "iot_class": "cloud_polling",
   "issue_tracker": "https://github.com/shuffleznl/h3x-predictive-dispatch/issues",
   "requirements": [],
-  "version": "0.2.17"
+  "version": "0.3.0"
 }

@@ -13,6 +13,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 
 from .forecast import PowerObservation
+from .site_forecast import finite_number, temperature_c
 
 LOGGER = logging.getLogger(__name__)
 
@@ -91,7 +92,9 @@ class RecorderHistoryLoader:
         load_entity_id: str,
         *,
         days: int,
-        ev_entity_id: str | None = None,
+        balance_entities: dict[str, float] | None = None,
+        ev_entity_ids: tuple[str, ...] = (),
+        outdoor_entity_id: str = "",
     ) -> list[PowerObservation]:
         """Return aligned load and optional EV observations.
 
@@ -99,13 +102,14 @@ class RecorderHistoryLoader:
         forecaster into quarter-hours. Recorder retention may provide fewer days
         than requested; this is a normal warm-up condition, not a failure.
         """
-        if not load_entity_id:
+        demand_sources = balance_entities or ({load_entity_id: 1.0} if load_entity_id else {})
+        if not demand_sources:
             return []
         end = dt_util.utcnow()
         start = end - timedelta(days=min(max(days, 2), 90))
-        entity_ids = {load_entity_id}
-        if ev_entity_id:
-            entity_ids.add(ev_entity_id)
+        ev_sources = tuple(dict.fromkeys(ev_entity_ids))
+        power_entities = set(demand_sources) | set(ev_sources)
+        entity_ids = power_entities | ({outdoor_entity_id} if outdoor_entity_id else set())
         try:
             result = await get_instance(self._hass).async_add_executor_job(
                 statistics_during_period,
@@ -117,57 +121,28 @@ class RecorderHistoryLoader:
                 None,
                 {"mean"},
             )
-        except Exception:  # Recorder is optional and must never stop dispatch.
-            LOGGER.warning("Unable to load Recorder power history", exc_info=True)
+        except Exception:
+            LOGGER.debug("Unable to load Recorder power statistics", exc_info=True)
             result = {}
 
-        load_rows = self._rows_by_timestamp(
-            result.get(load_entity_id, []), self._power_factor(load_entity_id)
-        )
-        ev_rows = (
-            self._rows_by_timestamp(
-                result.get(ev_entity_id, []), self._power_factor(ev_entity_id)
-            )
-            if ev_entity_id
-            else {}
-        )
-        if not load_rows:
-            return await self._async_load_raw_history(
-                load_entity_id,
-                ev_entity_id=ev_entity_id,
-                start=start,
-                end=end,
-            )
-        observations: list[PowerObservation] = []
-        for timestamp, load_w in sorted(load_rows.items()):
-            observations.append(
-                PowerObservation(
-                    timestamp=timestamp,
-                    load_w=max(load_w, 0.0),
-                    ev_w=max(ev_rows[timestamp], 0.0) if timestamp in ev_rows else None,
-                )
-            )
-        return self._aggregate_quarter_hours(observations)
+        series = {
+            entity: self._rows_by_timestamp(result.get(entity, []), self._power_factor(entity))
+            for entity in entity_ids
+        }
+        observations = self._join_demand(series, demand_sources, ev_sources, outdoor_entity_id)
+        if observations:
+            return self._aggregate_quarter_hours(observations)
 
-    async def _async_load_raw_history(
-        self,
-        load_entity_id: str,
-        *,
-        ev_entity_id: str | None,
-        start: datetime,
-        end: datetime,
-    ) -> list[PowerObservation]:
-        """Fall back to raw Recorder states for sensors without statistics."""
-        entity_ids = [load_entity_id]
-        if ev_entity_id:
-            entity_ids.append(ev_entity_id)
+        # Raw state sample means are unsuitable for a multi-meter power balance.
+        if len(demand_sources) != 1 or balance_entities:
+            return []
         try:
             result = await get_instance(self._hass).async_add_executor_job(
                 get_significant_states,
                 self._hass,
                 start,
                 end,
-                entity_ids,
+                list(entity_ids),
                 None,
                 False,
                 False,
@@ -176,22 +151,40 @@ class RecorderHistoryLoader:
                 False,
             )
         except Exception:
-            LOGGER.warning("Unable to load raw Recorder power history", exc_info=True)
+            LOGGER.debug("Unable to load raw Recorder load history", exc_info=True)
             return []
-        load = self._raw_quarter_buckets(
-            result.get(load_entity_id, []), self._power_factor(load_entity_id)
-        )
-        ev = (
-            self._raw_quarter_buckets(
-                result.get(ev_entity_id, []), self._power_factor(ev_entity_id)
+        series = {
+            entity: self._raw_quarter_buckets(result.get(entity, []), self._power_factor(entity))
+            for entity in entity_ids
+        }
+        return self._join_demand(series, demand_sources, ev_sources, outdoor_entity_id)
+
+    def _join_demand(
+        self,
+        series: dict[str, dict[datetime, float]],
+        demand_sources: dict[str, float],
+        ev_sources: tuple[str, ...],
+        outdoor_entity_id: str,
+    ) -> list[PowerObservation]:
+        """Join only comparable intervals and retain missing EV data as unknown."""
+        aligned = set.intersection(*(set(series[entity]) for entity in demand_sources))
+        outdoor = self._hass.states.get(outdoor_entity_id) if outdoor_entity_id else None
+        outdoor_unit = outdoor.attributes.get("unit_of_measurement") if outdoor else None
+        observations = []
+        for timestamp in sorted(aligned):
+            demand = sum(series[entity][timestamp] * sign for entity, sign in demand_sources.items())
+            ev_values = [series[entity].get(timestamp) for entity in ev_sources]
+            ev_w = (
+                sum(max(value, 0.0) for value in ev_values)
+                if ev_values and all(value is not None for value in ev_values)
+                else None
             )
-            if ev_entity_id
-            else {}
-        )
-        return [
-            PowerObservation(timestamp, power_w, ev.get(timestamp))
-            for timestamp, power_w in sorted(load.items())
-        ]
+            weather = series.get(outdoor_entity_id, {}).get(timestamp)
+            # Convert only the outdoor stream. This entity is a temperature sensor.
+            observations.append(PowerObservation(
+                dt_util.as_local(timestamp), max(demand, 0.0), ev_w, temperature_c(weather, outdoor_unit)
+            ))
+        return observations
 
     @staticmethod
     def _raw_quarter_buckets(rows: list[Any], factor: float) -> dict[datetime, float]:
@@ -209,7 +202,9 @@ class RecorderHistoryLoader:
                     second=0,
                     microsecond=0,
                 )
-                buckets.setdefault(quarter, []).append(float(state_value) * factor)
+                value = finite_number(state_value)
+                if value is not None:
+                    buckets.setdefault(quarter, []).append(value * factor)
             except (AttributeError, TypeError, ValueError, OverflowError):
                 continue
         return {
@@ -231,7 +226,9 @@ class RecorderHistoryLoader:
                 continue
             try:
                 timestamp = RecorderHistoryLoader._timestamp(start)
-                values[timestamp] = float(mean) * factor
+                value = finite_number(mean)
+                if value is not None:
+                    values[timestamp] = value * factor
             except (TypeError, ValueError, OverflowError):
                 continue
         return values
@@ -254,7 +251,7 @@ class RecorderHistoryLoader:
             timestamp = dt_util.parse_datetime(str(value))
             if timestamp is None:
                 raise ValueError("invalid Recorder timestamp")
-        return dt_util.as_local(timestamp)
+        return dt_util.as_utc(timestamp)
 
     @staticmethod
     def _aggregate_quarter_hours(
@@ -263,8 +260,9 @@ class RecorderHistoryLoader:
         """Average 5-minute observations into stable local quarter-hours."""
         buckets: dict[datetime, list[PowerObservation]] = {}
         for row in observations:
-            start = row.timestamp.replace(
-                minute=(row.timestamp.minute // 15) * 15,
+            utc = dt_util.as_utc(row.timestamp)
+            start = utc.replace(
+                minute=(utc.minute // 15) * 15,
                 second=0,
                 microsecond=0,
             )
@@ -274,11 +272,13 @@ class RecorderHistoryLoader:
             if len(rows) < 2:
                 continue
             ev_values = [row.ev_w for row in rows if row.ev_w is not None]
+            outdoor_values = [row.temperature_c for row in rows if row.temperature_c is not None]
             result.append(
                 PowerObservation(
-                    timestamp=timestamp,
+                    timestamp=dt_util.as_local(timestamp),
                     load_w=sum(row.load_w for row in rows) / len(rows),
-                    ev_w=sum(ev_values) / len(ev_values) if ev_values else None,
+                    ev_w=sum(ev_values) / len(ev_values) if len(ev_values) == len(rows) else None,
+                    temperature_c=sum(outdoor_values) / len(outdoor_values) if outdoor_values else None,
                 )
             )
         return result

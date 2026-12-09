@@ -353,7 +353,11 @@ class PredictiveDispatchOptimizer:
         if settings.charge_allowed:
             available = max(settings.max_energy_kwh - energy, 0.0)
             max_by_energy = available / max(slot.duration_h * settings.charge_efficiency, 1e-6) * 1000
-            limit = min(settings.max_charge_power_w, max_by_energy)
+            grid_headroom = (
+                max(settings.grid_import_limit_w - slot.load.p90_w + slot.solar.p10_w, 0)
+                if settings.grid_import_limit_w > 0 else settings.max_charge_power_w
+            )
+            limit = min(settings.max_charge_power_w, max_by_energy, grid_headroom)
             for fraction in levels:
                 power = min(settings.max_charge_power_w * fraction, limit)
                 if power >= settings.min_active_power_w:
@@ -361,7 +365,11 @@ class PredictiveDispatchOptimizer:
         if settings.discharge_allowed and slot.discharge_allowed:
             available = max(energy - settings.min_energy_kwh, 0.0)
             max_by_energy = available * settings.discharge_efficiency / max(slot.duration_h, 1e-6) * 1000
-            limit = min(settings.max_discharge_power_w, max_by_energy)
+            grid_headroom = (
+                max(settings.grid_export_limit_w - slot.solar.p90_w + slot.load.p10_w, 0)
+                if settings.grid_export_limit_w > 0 else settings.max_discharge_power_w
+            )
+            limit = min(settings.max_discharge_power_w, max_by_energy, grid_headroom)
             for fraction in levels:
                 power = min(settings.max_discharge_power_w * fraction, limit)
                 if power >= settings.min_active_power_w:
@@ -371,17 +379,15 @@ class PredictiveDispatchOptimizer:
     @staticmethod
     def _grid_feasible(slot: OptimizerSlot, power_w: float, settings: OptimizerSettings) -> bool:
         # Positive battery power means charging/import; negative means discharge/export.
-        worst_import = slot.load.p90_w - slot.solar.p10_w + power_w
-        worst_export = slot.solar.p90_w - slot.load.p10_w - power_w
+        baseline_import = slot.load.p90_w - slot.solar.p10_w
+        baseline_export = slot.solar.p90_w - slot.load.p10_w
+        # A stove/EV overlap can already exceed the site limit with the battery idle.
+        # Keep the horizon solvable while prohibiting any increase in that overload.
         return not (
-            (
-                settings.grid_import_limit_w > 0
-                and worst_import > settings.grid_import_limit_w + 1e-6
-            )
-            or (
-                settings.grid_export_limit_w > 0
-                and worst_export > settings.grid_export_limit_w + 1e-6
-            )
+            settings.grid_import_limit_w > 0
+            and baseline_import + power_w > max(settings.grid_import_limit_w, baseline_import) + 1e-6
+            or settings.grid_export_limit_w > 0
+            and baseline_export - power_w > max(settings.grid_export_limit_w, baseline_export) + 1e-6
         )
 
     @staticmethod

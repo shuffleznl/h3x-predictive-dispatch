@@ -41,6 +41,7 @@ from .const import (
     CONF_VAT_PERCENT,
     DASHBOARD_ENTITY_OBJECT_IDS,
     DOMAIN,
+    NAME,
     FORCE_H3_MAX_MODULES,
     FORCE_H3_MIN_MODULES,
 )
@@ -370,7 +371,7 @@ class H3XPredictiveDispatchNumber(CoordinatorEntity[H3XPredictiveDispatchCoordin
             self.entity_id = f"number.{object_id}"
         self._attr_device_info = {
             "identifiers": {(DOMAIN, entry.entry_id)},
-            "name": "Pylontech H3X Predictive Dispatch",
+            "name": NAME,
             "manufacturer": "Local",
             "model": "Predictive Energy Optimizer",
         }

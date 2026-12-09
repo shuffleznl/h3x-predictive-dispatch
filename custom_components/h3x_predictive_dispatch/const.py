@@ -8,12 +8,15 @@ from .electrical import (
 )
 
 DOMAIN = "h3x_predictive_dispatch"
+NAME = "Pylontech H3X Predictive Dispatch"
 NORDPOOL_DOMAIN = "nordpool"
 PLATFORMS = [Platform.NUMBER, Platform.SELECT, Platform.SENSOR, Platform.SWITCH]
 
 # Lovelace must not depend on translated entity names. These object IDs are a
 # public dashboard contract and are migrated by config-entry version 7.
 DASHBOARD_ENTITY_OBJECT_IDS = {
+    "sensor.measured_battery_power": "pylontech_h3x_predictive_dispatch_measured_battery_power",
+    "sensor.battery_soc": "pylontech_h3x_predictive_dispatch_battery_soc",
     "sensor.battery_supported_load_power": (
         "pylontech_h3x_predictive_dispatch_battery_supported_load_power"
     ),
@@ -68,6 +71,18 @@ CONF_LOAD_FORECAST_MODE = "load_forecast_mode"
 CONF_LOAD_HISTORY_DAYS = "load_history_days"
 CONF_EV_FORECAST_MODE = "ev_forecast_mode"
 CONF_EV_POWER_ENTITY = "ev_power_entity"
+CONF_OCPP_PRIMARY_POWER = "ocpp_primary_power"
+CONF_OCPP_PRIMARY_STATUS = "ocpp_primary_status"
+CONF_OCPP_VISITOR_POWER = "ocpp_visitor_power"
+CONF_OCPP_VISITOR_STATUS = "ocpp_visitor_status"
+OCPP_CHANNELS = (
+    (CONF_OCPP_PRIMARY_POWER, CONF_OCPP_PRIMARY_STATUS),
+    (CONF_OCPP_VISITOR_POWER, CONF_OCPP_VISITOR_STATUS),
+)
+CONF_WEATHER_ENTITY = "weather_entity"
+CONF_OUTDOOR_TEMPERATURE_ENTITY = "outdoor_temperature_entity"
+CONF_HEATING_SENSITIVITY = "heating_sensitivity_w_per_c"
+CONF_LOAD_CALENDAR = "load_calendar"
 CONF_EV_CHARGING_THRESHOLD_W = "ev_charging_threshold_w"
 CONF_BLOCK_DISCHARGE_WHILE_EV_CHARGING = (
     "block_discharge_while_ev_charging"
@@ -158,7 +173,7 @@ DEFAULT_CURRENCY = "auto"
 DEFAULT_RESOLUTION = 15
 DEFAULT_STRATEGY_PROFILE = "typical"
 DEFAULT_LOAD_FORECAST_MODE = "historical"
-DEFAULT_EV_FORECAST_MODE = "detect"
+DEFAULT_EV_FORECAST_MODE = "off"
 
 DEFAULT_EMS_MODE_ENTITY = ""
 DEFAULT_POWER_REF_ENTITY = ""
@@ -193,6 +208,14 @@ DEFAULTS = {
     CONF_LOAD_HISTORY_DAYS: 28.0,
     CONF_EV_FORECAST_MODE: DEFAULT_EV_FORECAST_MODE,
     CONF_EV_POWER_ENTITY: "",
+    CONF_OCPP_PRIMARY_POWER: "",
+    CONF_OCPP_PRIMARY_STATUS: "",
+    CONF_OCPP_VISITOR_POWER: "",
+    CONF_OCPP_VISITOR_STATUS: "",
+    CONF_WEATHER_ENTITY: "",
+    CONF_OUTDOOR_TEMPERATURE_ENTITY: "",
+    CONF_HEATING_SENSITIVITY: 0.0,
+    CONF_LOAD_CALENDAR: "",
     CONF_EV_CHARGING_THRESHOLD_W: 2800.0,
     CONF_BLOCK_DISCHARGE_WHILE_EV_CHARGING: False,
     CONF_EMS_MODE_ENTITY: DEFAULT_EMS_MODE_ENTITY,
@@ -303,7 +326,7 @@ RESOLUTIONS = (15, 30, 60)
 TERMINAL_SOC_MODES = ("preserve_current", "reserve_only")
 DISCHARGE_POWER_MODES = ("spread", "max_economic")
 LOAD_FORECAST_MODES = ("historical", "live_flat")
-EV_FORECAST_MODES = ("off", "detect", "sensor")
+EV_FORECAST_MODES = ("off", "ocpp", "detect", "sensor")
 PV_ORIENTATIONS = ("N", "NE", "E", "SE", "S", "SW", "W", "NW")
 SOLAR_FORECAST_SOURCES = ("auto", "solcast", "panel_model")
 EMS_MODE_OPTIONS = (

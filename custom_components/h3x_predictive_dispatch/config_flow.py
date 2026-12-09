@@ -50,6 +50,14 @@ from .const import (
     CONF_EV_CHARGING_THRESHOLD_W,
     CONF_EV_FORECAST_MODE,
     CONF_EV_POWER_ENTITY,
+    CONF_HEATING_SENSITIVITY,
+    CONF_LOAD_CALENDAR,
+    CONF_OCPP_PRIMARY_POWER,
+    CONF_OCPP_PRIMARY_STATUS,
+    CONF_OCPP_VISITOR_POWER,
+    CONF_OCPP_VISITOR_STATUS,
+    CONF_OUTDOOR_TEMPERATURE_ENTITY,
+    CONF_WEATHER_ENTITY,
     CONF_FORECAST_RISK_PERCENTILE,
     CONF_GRID_CONNECTION_RATING,
     CONF_GRID_EXPORT_LIMIT_W,
@@ -109,6 +117,7 @@ from .const import (
     DEFAULTS,
     DISCHARGE_POWER_MODES,
     DOMAIN,
+    NAME,
     EMS_MODE_OPTIONS,
     EV_FORECAST_MODES,
     FORCE_H3_MAX_MODULES,
@@ -156,7 +165,7 @@ class H3XPredictiveDispatchConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 await self.async_set_unique_id(DOMAIN)
                 self._abort_if_unique_id_configured()
                 return self.async_create_entry(
-                    title="Pylontech H3X Predictive Dispatch",
+                    title=NAME,
                     data=user_input,
                 )
 
@@ -235,6 +244,21 @@ def _schema(
             vol.Optional(
                 CONF_LOAD_HISTORY_DAYS, default=data[CONF_LOAD_HISTORY_DAYS]
             ): vol.All(vol.Coerce(float), vol.Range(min=2.0, max=90.0)),
+            **{
+                vol.Optional(key, default=data[key]): str
+                for key in (
+                    CONF_OCPP_PRIMARY_POWER,
+                    CONF_OCPP_PRIMARY_STATUS,
+                    CONF_OCPP_VISITOR_POWER,
+                    CONF_OCPP_VISITOR_STATUS,
+                    CONF_WEATHER_ENTITY,
+                    CONF_OUTDOOR_TEMPERATURE_ENTITY,
+                    CONF_LOAD_CALENDAR,
+                )
+            },
+            vol.Optional(
+                CONF_HEATING_SENSITIVITY, default=data[CONF_HEATING_SENSITIVITY]
+            ): vol.All(vol.Coerce(float), vol.Range(min=0, max=3000)),
             vol.Optional(
                 CONF_EV_FORECAST_MODE, default=data[CONF_EV_FORECAST_MODE]
             ): vol.In(EV_FORECAST_MODES),
@@ -632,6 +656,30 @@ def _apply_module_count_settings(data: dict[str, Any]) -> dict[str, Any]:
 def _validate_user_input(data: dict[str, Any]) -> dict[str, str]:
     """Validate cross-field constraints."""
     errors: dict[str, str] = {}
+    domains = {
+        CONF_OCPP_PRIMARY_POWER: "sensor",
+        CONF_OCPP_PRIMARY_STATUS: "sensor",
+        CONF_OCPP_VISITOR_POWER: "sensor",
+        CONF_OCPP_VISITOR_STATUS: "sensor",
+        CONF_OUTDOOR_TEMPERATURE_ENTITY: "sensor",
+        CONF_WEATHER_ENTITY: "weather",
+        CONF_LOAD_CALENDAR: "calendar",
+    }
+    for key, domain in domains.items():
+        entity_id = str(data.get(key) or "").strip()
+        if entity_id and not entity_id.startswith(f"{domain}."):
+            errors[key] = "invalid_entity_domain"
+    for first, second in (
+        (CONF_OCPP_PRIMARY_POWER, CONF_OCPP_VISITOR_POWER),
+        (CONF_OCPP_PRIMARY_STATUS, CONF_OCPP_VISITOR_STATUS),
+    ):
+        if data.get(first) and str(data[first]).strip() == str(data.get(second, "")).strip():
+            errors[second] = "duplicate_ocpp_entity"
+    if data.get(CONF_EV_FORECAST_MODE) == "ocpp" and not any(
+        str(data.get(key) or "").strip() for key in (CONF_OCPP_PRIMARY_POWER, CONF_OCPP_PRIMARY_STATUS)
+    ):
+        errors[CONF_OCPP_PRIMARY_STATUS] = "ocpp_connector_required"
+
     min_soc = float(data[CONF_MIN_SOC])
     reserve_soc = float(data[CONF_RESERVE_SOC])
     max_soc = float(data[CONF_MAX_SOC])

@@ -23,6 +23,7 @@ from .const import (
     DASHBOARD_ENTITY_OBJECT_IDS,
     DEFAULT_CURRENCY,
     DOMAIN,
+    NAME,
     NORDPOOL_CONF_CURRENCY,
     NORDPOOL_DOMAIN,
 )
@@ -134,6 +135,11 @@ def _decision_attributes(data: dict[str, Any]) -> dict[str, Any]:
             "load_forecast_days",
             "load_forecast_mae_w",
             "load_forecast_bias_w",
+            "weather_forecast_source",
+            "weather_forecast_hours",
+            "load_calendar_source",
+            "load_calendar_status",
+            "scheduled_load_events",
             "ev_forecast_mode",
             "ev_sessions_detected",
             "ev_power_entity",
@@ -145,6 +151,8 @@ def _decision_attributes(data: dict[str, Any]) -> dict[str, Any]:
             "ev_discharge_block_enabled",
             "ev_discharge_block_active",
             "ev_excluded_load_power_w",
+            "ocpp_input_status",
+            "ocpp_connectors",
             "battery_supported_load_power_w",
             "pv_orientation",
             "pv_panel_count",
@@ -309,6 +317,8 @@ def _ev_discharge_status(data: dict[str, Any]) -> str:
         return "sensor_unavailable"
     if attributes.get("ev_discharge_block_active"):
         return "discharge_blocked"
+    if attributes.get("ocpp_input_status") == "unavailable":
+        return "ocpp_unavailable"
     return "monitoring"
 
 
@@ -320,6 +330,24 @@ SENSORS: tuple[H3XPredictiveDispatchSensorDescription, ...] = (
         icon="mdi:battery-sync",
         value_fn=lambda data: data.get("action"),
         extra_fn=_decision_attributes,
+    ),
+    H3XPredictiveDispatchSensorDescription(
+        key="battery_soc",
+        translation_key="battery_soc",
+        name="Battery state of charge",
+        native_unit_of_measurement="%",
+        device_class=SensorDeviceClass.BATTERY,
+        state_class=SensorStateClass.MEASUREMENT,
+        value_fn=lambda data: data.get("soc"),
+    ),
+    H3XPredictiveDispatchSensorDescription(
+        key="measured_battery_power",
+        translation_key="measured_battery_power",
+        name="Measured battery power",
+        native_unit_of_measurement=UnitOfPower.WATT,
+        device_class=SensorDeviceClass.POWER,
+        state_class=SensorStateClass.MEASUREMENT,
+        value_fn=lambda data: _attribute(data, "measured_battery_power_w"),
     ),
     H3XPredictiveDispatchSensorDescription(
         key="target_power",
@@ -606,6 +634,9 @@ SENSORS: tuple[H3XPredictiveDispatchSensorDescription, ...] = (
             "candidate_states": _attribute(
                 data, "grid_import_candidate_states"
             ),
+            "phase_a_power_w": (_attribute(data, "grid_phase_power_w") or [None] * 3)[0],
+            "phase_b_power_w": (_attribute(data, "grid_phase_power_w") or [None] * 3)[1],
+            "phase_c_power_w": (_attribute(data, "grid_phase_power_w") or [None] * 3)[2],
         },
     ),
     H3XPredictiveDispatchSensorDescription(
@@ -896,7 +927,7 @@ class H3XPredictiveDispatchSensor(CoordinatorEntity[H3XPredictiveDispatchCoordin
             self.entity_id = f"sensor.{object_id}"
         self._attr_device_info = {
             "identifiers": {(DOMAIN, entry.entry_id)},
-            "name": "Pylontech H3X Predictive Dispatch",
+            "name": NAME,
             "manufacturer": "Local",
             "model": "Predictive Energy Optimizer",
         }

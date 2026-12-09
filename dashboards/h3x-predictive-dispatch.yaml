@@ -1,79 +1,237 @@
-title: H3X Predictive Dispatch
+title: Pylontech H3X Predictive Dispatch
 views:
-- title: Predictive dispatch
+- title: Overview
   path: h3x-predictive-dispatch
   icon: mdi:home-battery
   type: sections
   max_columns: 3
   sections:
   - type: grid
-    column_span: 3
+    column_span: 1
     cards:
     - type: heading
-      heading: Settings and control
-      icon: mdi:tune
-    - type: entities
-      title: Pylontech device controls
-      show_header_toggle: false
+      heading: Live power
+      icon: mdi:flash
+    - type: tile
+      entity: sensor.pylontech_h3x_predictive_dispatch_grid_net_power
+      name: Grid
+      icon: mdi:transmission-tower
+      color: blue
+    - type: tile
+      entity: sensor.pylontech_h3x_predictive_dispatch_solar_power
+      name: Solar
+      icon: mdi:solar-power-variant
+      color: amber
+    - type: tile
+      entity: sensor.pylontech_h3x_predictive_dispatch_home_load_power
+      name: Home
+      icon: mdi:home-lightning-bolt
+      color: deep-orange
+    - type: tile
+      entity: sensor.pylontech_h3x_predictive_dispatch_measured_battery_power
+      name: Battery
+      icon: mdi:battery-charging
+      color: teal
+    - type: tile
+      entity: sensor.pylontech_h3x_predictive_dispatch_ev_charger_power
+      name: EV charging
+      icon: mdi:ev-station
+      color: purple
+    - type: tile
+      entity: sensor.pylontech_h3x_predictive_dispatch_grid_charge_headroom
+      name: Battery charging headroom
+      icon: mdi:gauge
+      color: blue
+    - type: history-graph
+      title: Site power · last 12 hours
+      hours_to_show: 12
       entities:
-      - entity: select.fh3x15khy3peu_ems_mode
-        name: Device EMS mode
-      - entity: number.fh3x15khy3peu_charge_discharge_power_reference
-        name: Signed reference (%; negative charges)
-      - entity: number.fh3x15khy3peu_charge_limit_soc
-        name: Charge limit SOC
-      - entity: number.fh3x15khy3peu_on_grid_eps_reserve_soc
-        name: On-grid discharge reserve SOC
-      - entity: sensor.fh3x15khy3peu_battery_power
-        name: Measured battery power
-      - entity: sensor.fh3x15khy3peu_battery_current
-        name: Measured battery current
-      - entity: sensor.fh3x15khy3peu_bms_temperature
-        name: BMS temperature
-      - entity: sensor.fh3x15khy3peu_bms_module_count
-        name: Installed module count
-      - entity: sensor.fh3x15khy3peu_battery_capacity
-        name: Nominal system capacity
-      - entity: number.pylontech_h3x_predictive_dispatch_inverter_reference_full_scale
-        name: Inverter 100% reference rating (W)
-      - type: button
-        name: Pylontech connection and diagnostics
-        icon: mdi:cog
-        tap_action:
-          action: navigate
-          navigation_path: /config/integrations/integration/pylontech_fh3x
-    - type: conditional
-      conditions:
-      - condition: state
-        entity: sensor.h3x_modbus_translator_profile
-        state: SDM630
-      card:
-        type: entities
-        title: Native meter translator (optional)
-        show_header_toggle: false
-        entities:
-        - entity: sensor.h3x_modbus_translator_status
-          name: Translator status (not inverter acceptance)
-        - entity: binary_sensor.h3x_modbus_translator_source_online
-          name: Shelly source fresh
-        - entity: binary_sensor.h3x_modbus_translator_server_listening
-          name: SDM630 TCP listener
-        - entity: binary_sensor.h3x_modbus_translator_client_active
-          name: Recent meter client requests
-        - entity: sensor.h3x_modbus_translator_grid_power
-          name: Translated signed grid power (W)
-        - entity: sensor.h3x_modbus_translator_data_age
-          name: Source age (seconds)
-        - type: attribute
-          entity: sensor.h3x_modbus_translator_profile
-          attribute: physical_h3x_meter_connection
-          name: Required H3X meter connection
-        - type: button
-          name: Configure translator
-          icon: mdi:cog
-          tap_action:
-            action: navigate
-            navigation_path: /config/integrations/integration/h3x_modbus_translator
+      - entity: sensor.pylontech_h3x_predictive_dispatch_grid_net_power
+        name: Grid
+      - entity: sensor.pylontech_h3x_predictive_dispatch_solar_power
+        name: Solar
+      - entity: sensor.pylontech_h3x_predictive_dispatch_home_load_power
+        name: Home
+  - type: grid
+    column_span: 1
+    cards:
+    - type: heading
+      heading: Battery dispatch
+      icon: mdi:battery-sync
+    - type: tile
+      entity: sensor.pylontech_h3x_predictive_dispatch_battery_soc
+      name: State of charge
+      icon: mdi:battery-high
+      color: teal
+    - type: tile
+      entity: sensor.pylontech_h3x_predictive_dispatch_decision
+      name: Current action
+      icon: mdi:battery-sync
+      color: teal
+    - type: tile
+      entity: sensor.pylontech_h3x_predictive_dispatch_target_power
+      name: Requested power
+      icon: mdi:battery-arrow-up-down
+      color: teal
+    - type: tile
+      entity: switch.pylontech_h3x_predictive_dispatch_automatic_control
+      name: Automatic control
+      tap_action:
+        action: more-info
+      icon: mdi:auto-mode
+      color: teal
+    - type: markdown
+      content: |-
+        {% set reason = state_attr('sensor.pylontech_h3x_predictive_dispatch_decision', 'reason') %}
+        {% set error = state_attr('sensor.pylontech_h3x_predictive_dispatch_decision', 'apply_error') %}
+        {% if error %}**Control error** · {{ error }}
+        {% elif reason %}{{ reason }}
+        {% else %}Waiting for the first update.
+        {% endif %}
+      entity_id:
+      - sensor.pylontech_h3x_predictive_dispatch_decision
+    - type: history-graph
+      title: Battery response · last 12 hours
+      hours_to_show: 12
+      entities:
+      - entity: sensor.pylontech_h3x_predictive_dispatch_measured_battery_power
+        name: Measured
+      - entity: sensor.pylontech_h3x_predictive_dispatch_target_power
+        name: Requested magnitude
+  - type: grid
+    column_span: 1
+    cards:
+    - type: heading
+      heading: Today's outlook
+      icon: mdi:calendar-today
+    - type: tile
+      entity: sensor.pylontech_h3x_predictive_dispatch_current_price
+      name: Import price
+      icon: mdi:currency-eur
+      color: indigo
+    - type: tile
+      entity: sensor.pylontech_h3x_predictive_dispatch_estimated_savings_today
+      name: Modeled savings today
+      icon: mdi:chart-line
+      color: teal
+    - type: tile
+      entity: sensor.pylontech_h3x_predictive_dispatch_next_charge_slot
+      name: Next charge
+    - type: tile
+      entity: sensor.pylontech_h3x_predictive_dispatch_next_discharge_slot
+      name: Next discharge
+    - type: energy-distribution
+      title: Energy today
+      link_dashboard: true
+- title: Forecast
+  path: forecast
+  icon: mdi:chart-timeline-variant
+  type: sections
+  max_columns: 3
+  sections:
+  - type: grid
+    column_span: 2
+    cards:
+    - type: heading
+      heading: Rolling dispatch plan
+      icon: mdi:calendar-clock
+    - type: markdown
+      content: |-
+        {% set rows = state_attr('sensor.pylontech_h3x_predictive_dispatch_price_plan', 'dispatch_plan') or [] %}
+        {% if rows | length %}
+        | Starts | Battery | Load | PV | Buy |
+        |:--|:--|--:|--:|--:|
+        {% for row in rows[:16] -%}
+        | {{ as_local(as_datetime(row.start)).strftime('%a %H:%M') }} | {{ row.action | capitalize }}{% if row.target_power_w > 0 %} {{ (row.target_power_w / 1000) | round(1) }} kW{% endif %} | {{ (row.load_power_w / 1000) | round(1) }} kW | {{ (row.solar_power_w / 1000) | round(1) }} kW | {{ row.buy_price | round(3) }} |
+        {% endfor %}
+
+        Showing {{ [rows | length, 16] | min }} of {{ rows | length }} intervals. Buy prices per kWh.
+        {% else %}
+        Waiting for a dispatch plan.
+        {% endif %}
+      entity_id:
+      - sensor.pylontech_h3x_predictive_dispatch_price_plan
+    - type: tile
+      entity: sensor.pylontech_h3x_predictive_dispatch_forecast_load_power
+      name: Next interval · load
+    - type: tile
+      entity: sensor.pylontech_h3x_predictive_dispatch_forecast_solar_power
+      name: Next interval · solar
+    - type: tile
+      entity: sensor.pylontech_h3x_predictive_dispatch_forecast_load_energy
+      name: Horizon · load
+    - type: tile
+      entity: sensor.pylontech_h3x_predictive_dispatch_forecast_solar_energy
+      name: Horizon · solar
+  - type: grid
+    column_span: 1
+    cards:
+    - type: heading
+      heading: Cost and battery use
+      icon: mdi:chart-bar
+    - type: tile
+      entity: sensor.pylontech_h3x_predictive_dispatch_baseline_grid_cost
+      name: Modeled cost without dispatch
+    - type: tile
+      entity: sensor.pylontech_h3x_predictive_dispatch_optimized_grid_cost
+      name: Modeled cost with dispatch
+    - type: tile
+      entity: sensor.pylontech_h3x_predictive_dispatch_modeled_cycle_cost
+      name: Modeled wear
+    - type: tile
+      entity: sensor.pylontech_h3x_predictive_dispatch_planned_equivalent_full_cycles
+      name: Planned cycles
+    - type: tile
+      entity: sensor.pylontech_h3x_predictive_dispatch_planned_solar_charge_energy
+      name: Solar to battery
+    - type: tile
+      entity: sensor.pylontech_h3x_predictive_dispatch_planned_self_consumption_energy
+      name: Battery to home
+    - type: tile
+      entity: sensor.pylontech_h3x_predictive_dispatch_planned_grid_charge_energy
+      name: Grid to battery
+    - type: tile
+      entity: sensor.pylontech_h3x_predictive_dispatch_planned_battery_export_energy
+      name: Battery to grid
+    - type: entities
+      title: Forecast inputs
+      entities:
+      - type: attribute
+        entity: sensor.pylontech_h3x_predictive_dispatch_decision
+        attribute: weather_forecast_source
+        name: Weather entity
+      - type: attribute
+        entity: sensor.pylontech_h3x_predictive_dispatch_decision
+        attribute: weather_forecast_hours
+        name: Hourly weather slots
+      - type: attribute
+        entity: sensor.pylontech_h3x_predictive_dispatch_decision
+        attribute: load_calendar_status
+        name: Load calendar
+      - type: attribute
+        entity: sensor.pylontech_h3x_predictive_dispatch_decision
+        attribute: scheduled_load_events
+        name: Timed loads in horizon
+      - type: attribute
+        entity: sensor.pylontech_h3x_predictive_dispatch_decision
+        attribute: load_forecast_source
+        name: Demand model
+      - type: attribute
+        entity: sensor.pylontech_h3x_predictive_dispatch_decision
+        attribute: solar_forecast_source
+        name: PV model
+- title: Controls & diagnostics
+  path: controls
+  icon: mdi:tune-variant
+  type: sections
+  max_columns: 3
+  sections:
+  - type: grid
+    column_span: 1
+    cards:
+    - type: heading
+      heading: Dispatch controls
+      icon: mdi:tune
     - type: entities
       title: Optimizer controls
       show_header_toggle: false
@@ -172,192 +330,26 @@ views:
         entity: sensor.pylontech_h3x_predictive_dispatch_solar_power
         attribute: measurement_source
         name: Live SMA measurement source
+    - type: entities
+      title: Dutch retail price assumptions
+      show_header_toggle: false
+      entities:
+      - entity: switch.pylontech_h3x_predictive_dispatch_dutch_retail_tariff
+        name: Apply Dutch tax and VAT
+      - entity: number.pylontech_h3x_predictive_dispatch_vat
+        name: VAT
+      - entity: number.pylontech_h3x_predictive_dispatch_energy_tax_per_kwh
+        name: Energy tax excluding VAT
+      - entity: number.pylontech_h3x_predictive_dispatch_supplier_import_markup
+        name: Supplier import markup
+      - entity: number.pylontech_h3x_predictive_dispatch_supplier_export_deduction
+        name: Supplier export deduction
   - type: grid
-    column_span: 3
+    column_span: 1
     cards:
     - type: heading
-      heading: Usage, savings and power
-      icon: mdi:chart-line
-    - type: heading
-      heading: EV charging policy
-    - type: grid
-      columns: 2
-      square: false
-      cards:
-      - type: tile
-        entity: sensor.pylontech_h3x_predictive_dispatch_decision
-        name: Command
-        icon: mdi:state-machine
-      - type: tile
-        entity: sensor.pylontech_h3x_predictive_dispatch_decision_reason
-        name: Reason
-        icon: mdi:text-box-check
-      - type: tile
-        entity: sensor.pylontech_h3x_predictive_dispatch_target_power
-        name: Target power
-        icon: mdi:flash
-      - type: tile
-        entity: sensor.fh3x15khy3peu_battery_level
-        name: Battery SOC
-        icon: mdi:battery
-    - type: grid
-      columns: 2
-      square: false
-      cards:
-      - type: tile
-        entity: sensor.pylontech_h3x_predictive_dispatch_ev_charger_power
-        name: Measured EV charger power
-      - type: tile
-        entity: sensor.pylontech_h3x_predictive_dispatch_battery_supported_load_power
-        name: Home load eligible for battery support
-      - type: tile
-        entity: sensor.pylontech_h3x_predictive_dispatch_ev_discharge_status
-        name: EV discharge policy
-    - type: grid
-      columns: 2
-      square: false
-      cards:
-      - type: tile
-        entity: sensor.pylontech_h3x_predictive_dispatch_economic_grid_charge_power
-        name: Grid charge in active interval (0 = none)
-      - type: tile
-        entity: sensor.pylontech_h3x_predictive_dispatch_live_solar_surplus_power
-        name: Measured solar surplus now
-    - type: heading
-      heading: Planned actions
-      icon: mdi:calendar-clock
-    - type: grid
-      columns: 2
-      square: false
-      cards:
-      - type: tile
-        entity: sensor.pylontech_h3x_predictive_dispatch_next_charge_slot
-        name: Active or next charge
-      - type: tile
-        entity: sensor.pylontech_h3x_predictive_dispatch_next_discharge_slot
-        name: Active or next discharge
-      - type: tile
-        entity: sensor.pylontech_h3x_predictive_dispatch_periodic_full_charge_slot
-        name: Periodic full charge
-    - type: grid
-      columns: 2
-      square: false
-      cards:
-      - type: tile
-        entity: sensor.pylontech_h3x_predictive_dispatch_planned_charge_energy
-        name: Planned charge
-      - type: tile
-        entity: sensor.pylontech_h3x_predictive_dispatch_planned_discharge_energy
-        name: Planned discharge
-      - type: tile
-        entity: sensor.pylontech_h3x_predictive_dispatch_planned_solar_charge_energy
-        name: Solar charge
-      - type: tile
-        entity: sensor.pylontech_h3x_predictive_dispatch_planned_grid_charge_energy
-        name: Grid charge
-      - type: tile
-        entity: sensor.pylontech_h3x_predictive_dispatch_planned_self_consumption_energy
-        name: Battery to home
-      - type: tile
-        entity: sensor.pylontech_h3x_predictive_dispatch_planned_battery_export_energy
-        name: Battery export
-    - type: grid
-      columns: 2
-      square: false
-      cards:
-      - type: tile
-        entity: sensor.pylontech_h3x_predictive_dispatch_home_load_power
-        name: Measured home load now
-      - type: tile
-        entity: sensor.pylontech_h3x_predictive_dispatch_solar_power
-        name: Measured SMA PV now
-      - type: tile
-        entity: sensor.pylontech_h3x_predictive_dispatch_forecast_load_power
-        name: Load forecast, next interval
-      - type: tile
-        entity: sensor.pylontech_h3x_predictive_dispatch_forecast_solar_power
-        name: Solar forecast, next interval
-    - type: grid
-      columns: 2
-      square: false
-      cards:
-      - type: tile
-        entity: sensor.pylontech_h3x_predictive_dispatch_forecast_load_energy
-        name: Forecast load over full horizon
-        vertical: true
-      - type: tile
-        entity: sensor.pylontech_h3x_predictive_dispatch_forecast_solar_energy
-        name: Forecast solar over full horizon
-        vertical: true
-    - type: history-graph
-      title: Measured home load and SMA PV history
-      hours_to_show: 24
-      entities:
-      - entity: sensor.pylontech_h3x_predictive_dispatch_home_load_power
-        name: Home load
-      - entity: sensor.pylontech_h3x_predictive_dispatch_solar_power
-        name: SMA solar
-    - type: history-graph
-      title: Battery power history
-      hours_to_show: 24
-      entities:
-      - entity: sensor.fh3x15khy3peu_battery_power
-        name: Battery power
-      - entity: sensor.pylontech_h3x_predictive_dispatch_target_power
-        name: Optimizer target
-    - type: history-graph
-      title: Battery SOC history
-      hours_to_show: 48
-      entities:
-      - entity: sensor.fh3x15khy3peu_battery_level
-        name: Battery SOC
-    - type: button
-      name: Configure Shelly grid source
-      icon: mdi:meter-electric-outline
-      show_state: false
-      tap_action:
-        action: navigate
-        navigation_path: /config/integrations/integration/h3x_predictive_dispatch
-    - type: history-graph
-      title: Shelly grid import and charge headroom
-      hours_to_show: 24
-      entities:
-      - entity: sensor.pylontech_h3x_predictive_dispatch_grid_import_power
-        name: Current import
-      - entity: sensor.pylontech_h3x_predictive_dispatch_grid_import_15_minute_average
-        name: 15-minute average
-      - entity: sensor.pylontech_h3x_predictive_dispatch_grid_charge_headroom
-        name: Charge headroom
-    - type: grid
-      columns: 2
-      square: false
-      cards:
-      - type: tile
-        entity: sensor.pylontech_h3x_predictive_dispatch_current_price
-        name: Current import price
-      - type: tile
-        entity: sensor.pylontech_h3x_predictive_dispatch_price_trend
-        name: Price trend
-      - type: tile
-        entity: sensor.pylontech_h3x_predictive_dispatch_estimated_savings
-        name: Horizon value
-      - type: tile
-        entity: sensor.pylontech_h3x_predictive_dispatch_estimated_savings_today
-        name: Today's value
-    - type: history-graph
-      title: Dynamic price history
-      hours_to_show: 48
-      entities:
-      - entity: sensor.pylontech_h3x_predictive_dispatch_current_price
-        name: Import price
-  - type: grid
-    column_span: 3
-    cards:
-    - type: heading
-      heading: Statistics and diagnostics
-      icon: mdi:table-search
-    - type: heading
-      heading: Price assumptions
+      heading: Shelly Pro 3EM
+      icon: mdi:transmission-tower
     - type: entities
       title: Shelly Pro 3EM grid trend and limits
       show_header_toggle: false
@@ -440,36 +432,116 @@ views:
       - entity: number.pylontech_h3x_predictive_dispatch_battery_circuit_limit
         name: Custom battery circuit limit (custom selection only)
     - type: entities
-      title: Arbitrage diagnostics
-      show_header_toggle: false
+      title: Signed phase power
       entities:
-      - entity: sensor.pylontech_h3x_predictive_dispatch_price_resolution
-        name: Price resolution
-      - entity: sensor.pylontech_h3x_predictive_dispatch_price_slots_available
-        name: Available price slots
-      - entity: sensor.pylontech_h3x_predictive_dispatch_target_c_rate
-        name: Target C-rate
-      - entity: sensor.pylontech_h3x_predictive_dispatch_planned_equivalent_full_cycles
-        name: Planned equivalent cycles
-      - entity: sensor.pylontech_h3x_predictive_dispatch_baseline_grid_cost
-        name: Baseline cost
-      - entity: sensor.pylontech_h3x_predictive_dispatch_optimized_grid_cost
-        name: Optimized cost
-      - entity: sensor.pylontech_h3x_predictive_dispatch_modeled_cycle_cost
-        name: Battery wear cost
-      - entity: sensor.pylontech_h3x_predictive_dispatch_modeled_transition_cost
-        name: Action penalties
-    - type: entities
-      title: Dutch retail price assumptions
-      show_header_toggle: false
+      - type: attribute
+        entity: sensor.pylontech_h3x_predictive_dispatch_grid_diagnostics_status
+        attribute: phase_a_power_w
+        name: L1 · W
+      - type: attribute
+        entity: sensor.pylontech_h3x_predictive_dispatch_grid_diagnostics_status
+        attribute: phase_b_power_w
+        name: L2 · W
+      - type: attribute
+        entity: sensor.pylontech_h3x_predictive_dispatch_grid_diagnostics_status
+        attribute: phase_c_power_w
+        name: L3 · W
+    - type: history-graph
+      title: Grid trend · last 6 hours
+      hours_to_show: 6
       entities:
-      - entity: switch.pylontech_h3x_predictive_dispatch_dutch_retail_tariff
-        name: Apply Dutch tax and VAT
-      - entity: number.pylontech_h3x_predictive_dispatch_vat
-        name: VAT
-      - entity: number.pylontech_h3x_predictive_dispatch_energy_tax_per_kwh
-        name: Energy tax excluding VAT
-      - entity: number.pylontech_h3x_predictive_dispatch_supplier_import_markup
-        name: Supplier import markup
-      - entity: number.pylontech_h3x_predictive_dispatch_supplier_export_deduction
-        name: Supplier export deduction
+      - entity: sensor.pylontech_h3x_predictive_dispatch_grid_import_power
+        name: Import
+      - entity: sensor.pylontech_h3x_predictive_dispatch_grid_import_15_minute_average
+        name: 15-minute average
+      - entity: sensor.pylontech_h3x_predictive_dispatch_grid_charge_headroom
+        name: Charge headroom
+  - type: grid
+    column_span: 1
+    cards:
+    - type: heading
+      heading: Pylontech and EV charging
+      icon: mdi:ev-station
+    - type: button
+      name: Pylontech H3X
+      icon: mdi:battery-heart-variant
+      tap_action:
+        action: navigate
+        navigation_path: /config/integrations/integration/pylontech_fh3x
+      grid_options:
+        columns: 6
+        rows: 2
+    - type: button
+      name: OCPP charge points
+      icon: mdi:ev-station
+      tap_action:
+        action: navigate
+        navigation_path: /config/integrations/integration/ocpp
+      grid_options:
+        columns: 6
+        rows: 2
+    - type: conditional
+      conditions:
+      - condition: state
+        entity: select.pylontech_h3x_predictive_dispatch_ev_forecast_mode
+        state: ocpp
+      card:
+        type: markdown
+        entity_id:
+        - sensor.pylontech_h3x_predictive_dispatch_decision
+        content: |
+          {% set connectors = state_attr('sensor.pylontech_h3x_predictive_dispatch_decision', 'ocpp_connectors') or [] %}
+          {% for connector in connectors %}
+          **{{ 'Primary' if loop.first else 'Visitor' }}** · {{ connector.status or 'Status unavailable' }}
+          {% if connector.power_w is number %}· {{ (connector.power_w / 1000) | round(2) }} kW{% endif %}
+
+          {% else %}
+          Waiting for OCPP connector configuration.
+          {% endfor %}
+    - type: tile
+      entity: sensor.pylontech_h3x_predictive_dispatch_ev_discharge_status
+      name: EV discharge policy
+    - type: tile
+      entity: sensor.pylontech_h3x_predictive_dispatch_battery_supported_load_power
+      name: Battery-supported load
+    - type: tile
+      entity: sensor.pylontech_h3x_predictive_dispatch_battery_system_capacity
+      name: Nominal capacity
+    - type: tile
+      entity: sensor.pylontech_h3x_predictive_dispatch_battery_usable_capacity
+      name: Usable capacity
+    - type: tile
+      entity: sensor.pylontech_h3x_predictive_dispatch_periodic_full_charge_slot
+      name: Periodic full charge
+    - type: conditional
+      conditions:
+      - condition: state
+        entity: sensor.h3x_modbus_translator_profile
+        state: SDM630
+      card:
+        type: entities
+        title: Native meter translator (optional)
+        show_header_toggle: false
+        entities:
+        - entity: sensor.h3x_modbus_translator_status
+          name: Translator status (not inverter acceptance)
+        - entity: binary_sensor.h3x_modbus_translator_source_online
+          name: Shelly source fresh
+        - entity: binary_sensor.h3x_modbus_translator_server_listening
+          name: SDM630 TCP listener
+        - entity: binary_sensor.h3x_modbus_translator_client_active
+          name: Recent meter client requests
+        - entity: sensor.h3x_modbus_translator_grid_power
+          name: Translated signed grid power (W)
+        - entity: sensor.h3x_modbus_translator_data_age
+          name: Source age (seconds)
+        - type: attribute
+          entity: sensor.h3x_modbus_translator_profile
+          attribute: physical_h3x_meter_connection
+          name: Required H3X meter connection
+        - type: button
+          name: Configure translator
+          icon: mdi:cog
+          tap_action:
+            action: navigate
+            navigation_path: /config/integrations/integration/h3x_modbus_translator

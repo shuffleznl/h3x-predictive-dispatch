@@ -25,6 +25,7 @@ from .const import (
     DASHBOARD_ENTITY_OBJECT_IDS,
     DISCHARGE_POWER_MODES,
     DOMAIN,
+    NAME,
     EV_FORECAST_MODES,
     LOAD_FORECAST_MODES,
     PV_ORIENTATIONS,
@@ -160,7 +161,7 @@ class H3XPredictiveDispatchSelect(CoordinatorEntity[H3XPredictiveDispatchCoordin
             self.entity_id = f"select.{object_id}"
         self._attr_device_info = {
             "identifiers": {(DOMAIN, entry.entry_id)},
-            "name": "Pylontech H3X Predictive Dispatch",
+            "name": NAME,
             "manufacturer": "Local",
             "model": "Predictive Energy Optimizer",
         }

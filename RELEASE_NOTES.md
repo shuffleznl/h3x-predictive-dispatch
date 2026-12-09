@@ -1,4 +1,13 @@
-# Predictive Dispatch 0.2.14
+# Predictive Dispatch 0.3.0
+
+- Learn gross demand from aligned Shelly grid, SMA solar and official Pylontech battery statistics. Apply signed live and per-phase Shelly grid limits.
+- Add hourly weather, Recorder-derived heating sensitivity, timed calendar loads and primary/visitor OCPP connector inputs. Keep the optimizer feasible when the site's own load exceeds a forecast grid limit.
+- Reorganize the native dashboard around live power, battery response, dispatch forecasts and controls. Add Marketplace metadata, branding and validation workflows.
+- See the [commissioning guide](docs/site-commissioning.md) for charger setup and how to stage the new loads.
+
+## Earlier release notes
+
+### Predictive Dispatch 0.2.14
 
 - Recheck bridge ownership before and after each awaited EMS/SOC/power service call, including a takeover inside service dispatch.
 - Treat manual/weather preemption as an expected pause, reset action/power/mode caches and preserve genuine failures when no override is active.

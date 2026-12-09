@@ -5,9 +5,11 @@ from __future__ import annotations
 import math
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, tzinfo
 from statistics import median
 from typing import Protocol
+
+from .site_forecast import WeatherHour, heating_degrees, weather_at
 
 
 class TimeSlot(Protocol):
@@ -24,6 +26,7 @@ class PowerObservation:
     timestamp: datetime
     load_w: float
     ev_w: float | None = None
+    temperature_c: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,8 +126,10 @@ class HistoricalLoadForecaster:
         *,
         ev_mode: str = "detect",
         ev_threshold_w: float = 2800.0,
+        local_timezone: tzinfo | None = None,
     ) -> None:
         self._observations = sorted(observations, key=lambda row: row.timestamp)
+        self._local_timezone = local_timezone
         self._ev_mode = ev_mode
         self._ev_threshold_w = max(ev_threshold_w, 500.0)
         self._residuals: list[float] = []
@@ -136,13 +141,22 @@ class HistoricalLoadForecaster:
         *,
         current_load_w: float | None,
         current_ev_w: float | None = None,
+        temperature_adjustments_w: list[float] | None = None,
     ) -> LoadForecast:
         """Forecast slots and expose confidence/error diagnostics."""
         if not slots:
             return LoadForecast([], self._metrics("historical_empty"))
         if len(self._observations) < 96:
             fallback = max(current_load_w or 0.0, 0.0)
-            bands = [ForecastBand(fallback, fallback, fallback, 0, 0.0) for _ in slots]
+            bands = []
+            for index, slot in enumerate(slots):
+                correction = temperature_adjustments_w[index] if temperature_adjustments_w else 0.0
+                power = max(fallback + correction, 0.0)
+                offset = (slot.start - slots[0].start).total_seconds() / 3600
+                ev_w = min(current_ev_w or 0.0, power) if self._ev_mode != "off" and offset < 1 else 0.0
+                if offset >= 1 and self._ev_mode in {"sensor", "ocpp"}:
+                    power = max(power - (current_ev_w or 0.0), 0.0)
+                bands.append(ForecastBand(power, power, power, 0, 0.0, ev_w))
             return LoadForecast(bands, self._metrics("live_flat_insufficient_history"))
 
         cleaned = self._separate_ev_load()
@@ -157,17 +171,20 @@ class HistoricalLoadForecaster:
             broad.setdefault(_slot_index(timestamp), []).append((base_w, recency * 0.55))
 
         raw_bands: list[ForecastBand] = []
-        for slot in slots:
-            midpoint = slot.start + (slot.end - slot.start) / 2
+        for index, slot in enumerate(slots):
+            midpoint = (slot.start + (slot.end - slot.start) / 2).astimezone(
+                self._local_timezone or slot.start.tzinfo
+            )
             exact = buckets.get((_day_class(midpoint), _slot_index(midpoint)), [])
             candidates = exact if len(exact) >= 3 else exact + broad.get(_slot_index(midpoint), [])
             values = self._weighted_expand(candidates)
             if not values:
                 values = [max(current_load_w or 0.0, 0.0)]
-            ev_w = self._expected_ev_power(midpoint, cleaned, current_ev_w)
-            p10 = _percentile(values, 10) + ev_w
-            p50 = _percentile(values, 50) + ev_w
-            p90 = _percentile(values, 90) + ev_w
+            ev_w = self._expected_ev_power(midpoint, cleaned, current_ev_w, slots[0].start)
+            correction = temperature_adjustments_w[index] if temperature_adjustments_w else 0.0
+            p10 = _percentile(values, 10) + ev_w + correction
+            p50 = _percentile(values, 50) + ev_w + correction
+            p90 = _percentile(values, 90) + ev_w + correction
             confidence = min(len(exact) / 10.0, 1.0)
             raw_bands.append(
                 ForecastBand(
@@ -183,6 +200,55 @@ class HistoricalLoadForecaster:
         bands = self._apply_live_residual(raw_bands, current_load_w)
         self._calculate_backtest_residuals(cleaned)
         return LoadForecast(bands, self._metrics("historical_robust_ensemble"))
+
+    def temperature_adjustments(
+        self,
+        slots: list[TimeSlot],
+        hours: list[WeatherHour],
+        current_temp_c: float | None,
+        sensitivity_w_per_c: float,
+    ) -> list[float]:
+        """Estimate changes in heating demand against the learned load profile."""
+        by_quarter: dict[int, list[PowerObservation]] = {}
+        for row in self._observations:
+            if row.temperature_c is not None:
+                by_quarter.setdefault(_slot_index(row.timestamp), []).append(row)
+        if sensitivity_w_per_c == 0:
+            estimates = []
+            for rows in by_quarter.values():
+                if len(rows) < 6:
+                    continue
+                ordered = sorted(rows, key=lambda row: row.temperature_c)
+                group_size = len(ordered) // 3
+                cold, warm = ordered[:group_size], ordered[-group_size:]
+                delta = median(heating_degrees(row.temperature_c) for row in cold) - median(
+                    heating_degrees(row.temperature_c) for row in warm
+                )
+                if delta >= 3:
+                    cold_w = median(max(row.load_w - (row.ev_w or 0), 0) for row in cold)
+                    warm_w = median(max(row.load_w - (row.ev_w or 0), 0) for row in warm)
+                    estimates.append((cold_w - warm_w) / delta)
+            if len(estimates) >= 12:
+                sensitivity_w_per_c = min(max(median(estimates), 0), 3000)
+
+        adjustments = []
+        for slot in slots:
+            midpoint = slot.start + (slot.end - slot.start) / 2
+            hour = weather_at(hours, midpoint)
+            reference = current_temp_c
+            if len(self._observations) >= 96:
+                local = midpoint.astimezone(self._local_timezone or midpoint.tzinfo)
+                samples = by_quarter.get(_slot_index(local), [])
+                if samples:
+                    reference = median(row.temperature_c for row in samples)
+            adjustment = (
+                (heating_degrees(hour.temperature_c) - heating_degrees(reference))
+                * sensitivity_w_per_c
+                if hour and hour.temperature_c is not None and reference is not None
+                else 0.0
+            )
+            adjustments.append(adjustment)
+        return adjustments
 
     @staticmethod
     def _weighted_expand(values: list[tuple[float, float]]) -> list[float]:
@@ -203,8 +269,8 @@ class HistoricalLoadForecaster:
             load_w = max(observation.load_w, 0.0)
             if self._ev_mode == "off":
                 ev_w = 0.0
-            elif self._ev_mode == "sensor" and observation.ev_w is not None:
-                measured_ev_w = min(max(observation.ev_w, 0.0), load_w)
+            elif self._ev_mode in {"sensor", "ocpp"}:
+                measured_ev_w = min(max(observation.ev_w or 0.0, 0.0), load_w)
                 ev_w = (
                     measured_ev_w
                     if measured_ev_w >= self._ev_threshold_w
@@ -229,26 +295,25 @@ class HistoricalLoadForecaster:
         target: datetime,
         rows: list[tuple[datetime, float, float]],
         current_ev_w: float | None,
+        now: datetime,
     ) -> float:
         """Return probability-weighted EV power for the target quarter."""
         if self._ev_mode == "off":
             return 0.0
-        if current_ev_w is not None and target.date() == datetime.now(target.tzinfo).date():
-            delta_h = (target - datetime.now(target.tzinfo)).total_seconds() / 3600
+        if current_ev_w is not None:
+            delta_h = (target.timestamp() - now.timestamp()) / 3600
             if -0.25 <= delta_h <= 1.0 and current_ev_w >= self._ev_threshold_w:
                 return max(current_ev_w, 0.0)
-        matching_days: set[object] = set()
         active_values: list[float] = []
         for timestamp, _base_w, ev_w in rows:
             if _day_class(timestamp) != _day_class(target):
                 continue
             if _slot_index(timestamp) != _slot_index(target):
                 continue
-            matching_days.add(timestamp.date())
             if ev_w >= self._ev_threshold_w:
                 active_values.append(ev_w)
         possible_days = max(len({row[0].date() for row in rows if _day_class(row[0]) == _day_class(target)}), 1)
-        probability = min(len(matching_days) / possible_days, 1.0)
+        probability = min(len(active_values) / possible_days, 1.0)
         active_power = median(active_values) if active_values else 0.0
         return active_power * probability
 
