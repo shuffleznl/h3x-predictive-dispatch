@@ -390,6 +390,21 @@ def validate_low_solar_grid_charge() -> None:
     assert any(row.action == "discharge" for row in result.schedule[8:])
 
 
+def validate_partial_first_slot() -> None:
+    """The last minute of the current slot cannot stretch the whole plan."""
+    from dataclasses import replace
+
+    horizon = slots([0.03] * 8 + [0.48] * 8)
+    horizon[0] = replace(horizon[0], start=horizon[0].end - timedelta(minutes=1))
+    result = PredictiveDispatchOptimizer().optimize(
+        horizon,
+        settings(initial_energy_kwh=8.0, terminal_energy_kwh=8.0, min_action_duration_minutes=30),
+    )
+    assert result.diagnostics["minimum_action_slots"] == 2
+    assert any(row.action == "charge" for row in result.schedule[:8])
+    assert any(row.action == "discharge" for row in result.schedule[8:])
+
+
 def validate_time_weighted_grid_average() -> None:
     """Irregular grid samples must not receive equal statistical weight."""
     start = datetime(2026, 8, 3, tzinfo=timezone.utc)
@@ -430,6 +445,7 @@ def main() -> None:
     validate_solcast_alignment()
     validate_live_solar_surplus_target()
     validate_low_solar_grid_charge()
+    validate_partial_first_slot()
     validate_time_weighted_grid_average()
     print("predictive dispatch simulations passed")
 

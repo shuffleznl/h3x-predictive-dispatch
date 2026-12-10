@@ -81,6 +81,27 @@ def shelly_total_active_power_candidates(
     return tuple(sorted(candidates))
 
 
+def shelly_grid_import_energy_entity(hass: HomeAssistant, power_entities: tuple[str, ...]) -> str:
+    """Find the total imported-energy counter on the selected Shelly Pro 3EM."""
+    registry = er.async_get(hass)
+    device_ids = {
+        entry.device_id
+        for entity in power_entities
+        if (entry := registry.async_get(entity)) is not None
+        and entry.platform == "shelly"
+        and entry.device_id is not None
+    }
+    if len(device_ids) != 1:
+        return ""
+    candidates = [
+        entry.entity_id
+        for entry in registry.entities.values()
+        if entry.platform == "shelly" and entry.device_id in device_ids
+        and not entry.disabled_by and entry.unique_id.lower().endswith("-emdata:0-total_act")
+    ]
+    return candidates[0] if len(candidates) == 1 else ""
+
+
 def autodetect_sma_pv_power(hass: HomeAssistant) -> str:
     """Return an unambiguous SMA AC-side PV power sensor entity ID."""
     registry = er.async_get(hass)

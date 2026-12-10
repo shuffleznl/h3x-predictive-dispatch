@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field
 from datetime import datetime
+from statistics import median
 from typing import Protocol
 
 from .forecast import ForecastBand
@@ -218,8 +219,11 @@ class PredictiveDispatchOptimizer:
         if not slots:
             return OptimizationResult([], 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, "no price slots")
         step_kwh = max((settings.max_energy_kwh - settings.min_energy_kwh) / 160, 0.1)
+        # The current price slot is clipped to now. Use the published full
+        # slots to avoid stretching every action late in a price interval.
+        slot_minutes = 60 * median(slot.duration_h for slot in (slots[1:] or slots))
         min_run_slots = max(
-            math.ceil(settings.min_action_duration_minutes / max(slots[0].duration_h * 60, 1)),
+            math.ceil(settings.min_action_duration_minutes / max(slot_minutes, 1)),
             1,
         )
         initial_index = self._energy_index(settings.initial_energy_kwh, settings, step_kwh)

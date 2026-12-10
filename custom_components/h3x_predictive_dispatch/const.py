@@ -15,6 +15,8 @@ PLATFORMS = [Platform.NUMBER, Platform.SELECT, Platform.SENSOR, Platform.SWITCH]
 # Lovelace must not depend on translated entity names. These object IDs are a
 # public dashboard contract and are migrated by config-entry version 7.
 DASHBOARD_ENTITY_OBJECT_IDS = {
+    "sensor.grid_import_7d_average": "pylontech_h3x_predictive_dispatch_grid_import_7d_average",
+    "sensor.grid_import_week_over_week": "pylontech_h3x_predictive_dispatch_grid_import_week_over_week",
     "sensor.measured_battery_power": "pylontech_h3x_predictive_dispatch_measured_battery_power",
     "sensor.battery_soc": "pylontech_h3x_predictive_dispatch_battery_soc",
     "sensor.battery_supported_load_power": (

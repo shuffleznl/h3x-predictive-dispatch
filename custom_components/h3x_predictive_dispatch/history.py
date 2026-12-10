@@ -10,6 +10,7 @@ from homeassistant.components.recorder import get_instance
 from homeassistant.components.recorder.history import get_significant_states
 from homeassistant.components.recorder.statistics import statistics_during_period
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers.sun import get_astral_event_date
 from homeassistant.util import dt as dt_util
 
 from .forecast import PowerObservation
@@ -87,6 +88,50 @@ class RecorderHistoryLoader:
             )
         return samples
 
+    async def async_load_weekly_grid_import(
+        self, entity_id: str, end: datetime
+    ) -> dict[str, Any]:
+        """Read two completed seven-day periods from the grid import counter."""
+        week = timedelta(days=7)
+        boundary = end - week
+        start = boundary - week
+        try:
+            result = await get_instance(self._hass).async_add_executor_job(
+                statistics_during_period,
+                self._hass,
+                start,
+                end,
+                {entity_id},
+                "hour",
+                {"energy": "kWh"},
+                {"change"},
+            )
+        except Exception:
+            LOGGER.debug("Unable to load grid import energy statistics", exc_info=True)
+            result = {}
+        hours: dict[datetime, float] = {}
+        for row in result.get(entity_id, []):
+            value = finite_number(row.get("change"))
+            try:
+                at = self._timestamp(row.get("start"))
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if value is not None and value >= 0 and start <= at < end:
+                hours[at] = value
+        recent = [value for at, value in hours.items() if at >= boundary]
+        previous = [value for at, value in hours.items() if at < boundary]
+        # With sparse data, recorded hours can substantially bias the average.
+        recent_w = sum(recent) * 1000 / len(recent) if len(recent) >= 135 else None
+        previous_w = sum(previous) * 1000 / len(previous) if len(previous) >= 135 else None
+        return {
+            "grid_import_7d_average_w": recent_w,
+            "grid_import_week_over_week_w": (
+                recent_w - previous_w if recent_w is not None and previous_w is not None else None
+            ),
+            "grid_import_7d_hours": len(recent),
+            "grid_import_previous_7d_hours": len(previous),
+        }
+
     async def async_load_power_history(
         self,
         load_entity_id: str,
@@ -95,6 +140,7 @@ class RecorderHistoryLoader:
         balance_entities: dict[str, float] | None = None,
         ev_entity_ids: tuple[str, ...] = (),
         outdoor_entity_id: str = "",
+        solar_entity_id: str = "",
     ) -> list[PowerObservation]:
         """Return aligned load and optional EV observations.
 
@@ -129,7 +175,10 @@ class RecorderHistoryLoader:
             entity: self._rows_by_timestamp(result.get(entity, []), self._power_factor(entity))
             for entity in entity_ids
         }
-        observations = self._join_demand(series, demand_sources, ev_sources, outdoor_entity_id)
+        observations = self._join_demand(
+            series, demand_sources, ev_sources, outdoor_entity_id,
+            solar_entity_id=solar_entity_id,
+        )
         if observations:
             return self._aggregate_quarter_hours(observations)
 
@@ -165,14 +214,34 @@ class RecorderHistoryLoader:
         demand_sources: dict[str, float],
         ev_sources: tuple[str, ...],
         outdoor_entity_id: str,
+        *,
+        solar_entity_id: str = "",
     ) -> list[PowerObservation]:
-        """Join only comparable intervals and retain missing EV data as unknown."""
-        aligned = set.intersection(*(set(series[entity]) for entity in demand_sources))
+        """Join comparable intervals, filling missing PV only in verified darkness."""
+        required = [entity for entity in demand_sources if entity != solar_entity_id]
+        if not required:
+            return []
+        aligned = set.intersection(*(set(series[entity]) for entity in required))
+        daylight = {}
         outdoor = self._hass.states.get(outdoor_entity_id) if outdoor_entity_id else None
         outdoor_unit = outdoor.attributes.get("unit_of_measurement") if outdoor else None
         observations = []
         for timestamp in sorted(aligned):
-            demand = sum(series[entity][timestamp] * sign for entity, sign in demand_sources.items())
+            solar = series.get(solar_entity_id, {}).get(timestamp)
+            if solar_entity_id and solar is None:
+                day = dt_util.as_local(timestamp).date()
+                if day not in daylight:
+                    daylight[day] = (
+                        get_astral_event_date(self._hass, "sunrise", day),
+                        get_astral_event_date(self._hass, "sunset", day),
+                    )
+                sunrise, sunset = daylight[day]
+                if not sunrise or not sunset or (
+                    timestamp < sunset and timestamp + timedelta(minutes=5) > sunrise
+                ):
+                    continue
+            demand = sum(series[entity][timestamp] * demand_sources[entity] for entity in required)
+            demand += solar or 0.0
             ev_values = [series[entity].get(timestamp) for entity in ev_sources]
             ev_w = (
                 sum(max(value, 0.0) for value in ev_values)

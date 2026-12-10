@@ -25,6 +25,12 @@ On Home Assistant 2026.11 and later, open **Settings → Marketplace** and add `
 - Every planning update solves the remaining published Nord Pool horizon using separate import and export tariffs, conversion losses, battery wear, a minimum economic margin and action-change costs. The live slot is reconciled against measured demand, PV, temperature, SOC and grid headroom. It makes sense to fill spare battery capacity with solar or inexpensive grid energy when that energy is worth more later. The optimizer keeps a usable plan during a demand spike it cannot fully offset.
 - The SOC, power, price and cycle estimates are available even with automated control disabled. Savings are modeled from the same forecast with and without dispatch. Measured battery power and current establish whether a charge command produced energy flow.
 
+### Power and trends
+
+**Net grid** is the signed Shelly reading at the grid connection. Positive values are import and negative values are export. **Home load** estimates gross site consumption by adding solar generation and signed battery output to net grid power. An offline PV sensor is treated as zero in verified darkness. Daylight intervals with missing PV are excluded from balance training.
+
+The Controls & diagnostics view shows the 7-day average grid import based on the Shelly import-energy counter, the change from the previous seven days, and a 30-day chart of daily grid import power. The energy comparison uses completed Recorder hours and requires at least 80% coverage in a period. The current Shelly reading and the 15-minute average continue to govern charging headroom.
+
 ### Electrical limits
 
 Set **Grid connection rating** and **Battery circuit rating** independently. A verified 3×40 A supply is 27.6 kW nominal at 230 V per phase. A 3×20 A battery branch is 13.8 kW nominal. The optional export cap can lower the grid export limit. The current Shelly sample and rolling import average inform charging headroom. When all three phase sensors are mapped, the tightest phase also limits the balanced H3X setpoint. Readings older than three minutes are treated as unavailable for grid dispatch.

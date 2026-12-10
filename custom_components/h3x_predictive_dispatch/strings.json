@@ -220,6 +220,8 @@
   },
   "entity": {
     "sensor": {
+      "grid_import_7d_average": {"name": "Grid import 7-day average"},
+      "grid_import_week_over_week": {"name": "Grid import week-over-week change"},
       "battery_soc": {"name": "Battery state of charge"},
       "measured_battery_power": {"name": "Measured battery power"},
       "decision": {

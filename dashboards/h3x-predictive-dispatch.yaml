@@ -14,7 +14,7 @@ views:
       icon: mdi:flash
     - type: tile
       entity: sensor.pylontech_h3x_predictive_dispatch_grid_net_power
-      name: Grid
+      name: Net grid
       icon: mdi:transmission-tower
       color: blue
     - type: tile
@@ -24,7 +24,7 @@ views:
       color: amber
     - type: tile
       entity: sensor.pylontech_h3x_predictive_dispatch_home_load_power
-      name: Home
+      name: Home load
       icon: mdi:home-lightning-bolt
       color: deep-orange
     - type: tile
@@ -47,11 +47,11 @@ views:
       hours_to_show: 12
       entities:
       - entity: sensor.pylontech_h3x_predictive_dispatch_grid_net_power
-        name: Grid
+        name: Net grid
       - entity: sensor.pylontech_h3x_predictive_dispatch_solar_power
         name: Solar
       - entity: sensor.pylontech_h3x_predictive_dispatch_home_load_power
-        name: Home
+        name: Home load
   - type: grid
     column_span: 1
     cards:
@@ -84,7 +84,9 @@ views:
       content: |-
         {% set reason = state_attr('sensor.pylontech_h3x_predictive_dispatch_decision', 'reason') %}
         {% set error = state_attr('sensor.pylontech_h3x_predictive_dispatch_decision', 'apply_error') %}
-        {% if error %}**Control error** · {{ error }}
+        {% set blocked = state_attr('sensor.pylontech_h3x_predictive_dispatch_decision', 'control_blocked_reason') %}
+        {% if blocked %}**Control paused** · {{ blocked }}
+        {% elif error %}**Control error** · {{ error }}
         {% elif reason %}{{ reason }}
         {% else %}Waiting for the first update.
         {% endif %}
@@ -446,9 +448,26 @@ views:
         entity: sensor.pylontech_h3x_predictive_dispatch_grid_diagnostics_status
         attribute: phase_c_power_w
         name: L3 · W
+    - type: tile
+      entity: sensor.pylontech_h3x_predictive_dispatch_grid_import_7d_average
+      name: 7-day average import
+      icon: mdi:chart-bell-curve
+    - type: tile
+      entity: sensor.pylontech_h3x_predictive_dispatch_grid_import_week_over_week
+      name: Change from previous week
+      icon: mdi:chart-line
+    - type: statistics-graph
+      title: Daily grid import power · 30 days
+      period: day
+      days_to_show: 30
+      stat_types:
+      - mean
+      - max
+      entities:
+      - sensor.pylontech_h3x_predictive_dispatch_grid_import_power
     - type: history-graph
-      title: Grid trend · last 6 hours
-      hours_to_show: 6
+      title: Grid power and headroom · last 48 hours
+      hours_to_show: 48
       entities:
       - entity: sensor.pylontech_h3x_predictive_dispatch_grid_import_power
         name: Import

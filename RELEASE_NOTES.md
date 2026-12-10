@@ -1,4 +1,11 @@
-# Predictive Dispatch 0.3.0
+# Predictive Dispatch 0.3.1
+
+- Pause automatic writes when the official EMS entity reports an unrecognized mode, and show the reason alongside the independently computed plan.
+- Use the Shelly site balance overnight when the external PV meter is offline, and retain valid nighttime demand intervals in Recorder training.
+- Calculate minimum action windows using the full price intervals so a short remaining current slot does not stretch every window in the plan.
+- Add 7-day average grid import, week-over-week change, and a 30-day daily power chart. Keep the 15-minute charging guard.
+
+## Predictive Dispatch 0.3.0
 
 - Learn gross demand from aligned Shelly grid, SMA solar and official Pylontech battery statistics. Apply signed live and per-phase Shelly grid limits.
 - Add hourly weather, Recorder-derived heating sensitivity, timed calendar loads and primary/visitor OCPP connector inputs. Keep the optimizer feasible when the site's own load exceeds a forecast grid limit.

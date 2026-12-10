@@ -14,13 +14,13 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers import issue_registry as ir
+from homeassistant.helpers import entity_registry as er, issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.util import dt as dt_util
 
-from .backend import resolve_ems_option
+from .backend import OFFICIAL_DOMAIN, resolve_ems_option
 from .const import (
     CONF_ACTION_START_COST,
     CONF_AREA,
@@ -141,6 +141,7 @@ from .meter import (
     autodetect_shelly_total_active_power,
     autodetect_sma_pv_power,
     entity_has_numeric_state,
+    shelly_grid_import_energy_entity,
     shelly_total_active_power_candidates,
 )
 from .optimizer import (
@@ -355,6 +356,9 @@ class H3XPredictiveDispatchCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._grid_import_trend_status = "not_loaded"
         self._grid_import_entity_ids: tuple[str, ...] = ()
         self._grid_import_measurement_source = "not_loaded"
+        self._weekly_import_source = ""
+        self._weekly_import_end: datetime | None = None
+        self._weekly_import: dict[str, Any] = {}
         self._solcast_forecast: list[SolcastInterval] = []
         self._solcast_fetched_at: datetime | None = None
         self._solcast_last_attempt_at: datetime | None = None
@@ -496,15 +500,18 @@ class H3XPredictiveDispatchCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             if ev_mode == "ocpp"
             else (str(self._option(CONF_EV_POWER_ENTITY)).strip(),) if ev_mode == "sensor" else ()
         )
-        load_entity = str(self._option(CONF_LOAD_POWER_ENTITY)).strip()
+        load_entity = self._standalone_load_entity(grid_entities)
         battery = str(self._option(CONF_BATTERY_POWER_ENTITY)).strip()
         _, pv, _ = self._solar_power_measurement()
         pv = pv or str(self._option(CONF_SOLAR_POWER_ENTITY)).strip()
         outdoor = str(self._option(CONF_OUTDOOR_TEMPERATURE_ENTITY)).strip()
         days = int(float(self._option(CONF_LOAD_HISTORY_DAYS)))
-        balance = {
-            **dict.fromkeys(grid_entities, 1.0), battery: 1.0, pv: 1.0
-        } if grid_entities and battery and pv and len({*grid_entities, battery, pv}) == len(grid_entities) + 2 else {}
+        balance_ids = (*grid_entities, battery, *([pv] if pv else []))
+        balance = (
+            dict.fromkeys(balance_ids, 1.0)
+            if grid_entities and battery and pv and len(set(balance_ids)) == len(balance_ids)
+            else {}
+        )
         sources = (load_entity, tuple(balance), ev_entities, outdoor, days)
         now = dt_util.utcnow()
         if (
@@ -514,13 +521,12 @@ class H3XPredictiveDispatchCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         ):
             return
         self._historical_observations = await self._history_loader.async_load_power_history(
-            load_entity if load_entity not in {
-                *grid_entities, str(self._option(CONF_SHELLY_TOTAL_POWER_ENTITY)).strip()
-            } else "",
+            load_entity,
             days=days,
             balance_entities=balance,
             ev_entity_ids=tuple(entity for entity in ev_entities if entity),
             outdoor_entity_id=outdoor,
+            solar_entity_id=pv if balance else "",
         )
         self._history_loaded_at = now
         self._history_sources = sources
@@ -578,6 +584,7 @@ class H3XPredictiveDispatchCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._grid_import_entity_ids = entity_ids
         self._grid_import_measurement_source = source
         await self._async_persist_autodetected_grid_entity(entity_ids, source)
+        await self._async_refresh_weekly_grid_import(entity_ids)
         samples = await self._history_loader.async_load_recent_power_samples(
             entity_ids,
             minutes=15,
@@ -642,6 +649,17 @@ class H3XPredictiveDispatchCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         )
         self._grid_import_trend_status = (
             "recorder_history" if current is not None else "history_only_live_unavailable"
+        )
+
+    async def _async_refresh_weekly_grid_import(self, grid_entities: tuple[str, ...]) -> None:
+        """Refresh informational trends once per completed Recorder hour."""
+        source = shelly_grid_import_energy_entity(self.hass, grid_entities)
+        end = dt_util.utcnow().replace(minute=0, second=0, microsecond=0)
+        if source == self._weekly_import_source and self._weekly_import_end == end:
+            return
+        self._weekly_import_source, self._weekly_import_end = source, end
+        self._weekly_import = (
+            await self._history_loader.async_load_weekly_grid_import(source, end) if source else {}
         )
 
     async def _async_persist_autodetected_grid_entity(
@@ -1506,6 +1524,8 @@ class H3XPredictiveDispatchCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if grid_net_power_w is None and any(grid_entity_ids):
             decision.grid_charge_headroom_w = 0.0
         decision.attributes.update(self._site_input_status)
+        decision.attributes.update(self._weekly_import)
+        decision.attributes["grid_import_energy_source"] = self._weekly_import_source or None
         self._attach_ev_diagnostics(decision, load_power_w)
         decision.attributes.setdefault(
             "economic_grid_charge_power_w",
@@ -2018,16 +2038,28 @@ class H3XPredictiveDispatchCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         solar_w, solar_entity, _ = self._solar_power_measurement()
         if (
             grid_w is not None and battery_w is not None and solar_w is not None
-            and len({*grid_entities, battery_entity, solar_entity}) == len(grid_entities) + 2
+            and battery_entity not in grid_entities
+            and solar_entity not in {*grid_entities, battery_entity}
         ):
             return max(grid_w + battery_w + solar_w, 0.0), "shelly_ac_power_balance"
-        fallback = str(self._option(CONF_LOAD_POWER_ENTITY)).strip()
-        grid_total = str(self._option(CONF_SHELLY_TOTAL_POWER_ENTITY)).strip()
-        if fallback and fallback not in {*grid_entities, grid_total}:
+        fallback = self._standalone_load_entity(grid_entities)
+        if fallback:
             measured = self._positive_power_state_w(fallback)
             if measured is not None:
                 return measured, f"gross_load_meter:{fallback}"
         return None, "unavailable"
+
+    def _standalone_load_entity(self, grid_entities: tuple[str, ...]) -> str:
+        """Exclude an inverter-derived load when a separate PCC meter is configured."""
+        fallback = str(self._option(CONF_LOAD_POWER_ENTITY)).strip()
+        grid_total = str(self._option(CONF_SHELLY_TOTAL_POWER_ENTITY)).strip()
+        if not fallback or fallback in {*grid_entities, grid_total}:
+            return ""
+        if grid_entities:
+            entry = er.async_get(self.hass).async_get(fallback)
+            if entry is not None and entry.platform == OFFICIAL_DOMAIN:
+                return ""
+        return fallback
 
     def _ocpp_entities(self) -> tuple[tuple[str, str], ...]:
         """Return the independently configured primary and visitor connectors."""
@@ -2240,6 +2272,9 @@ class H3XPredictiveDispatchCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 "sma_pv_power_autodetected",
             )
 
+        sun = self.hass.states.get("sun.sun")
+        if sun is not None and sun.state == "below_horizon":
+            return 0.0, configured_entity, "pv_zero_after_sunset"
         return None, configured_entity, "sma_pv_power_unavailable"
 
     def _positive_power_state_w(self, entity_id: str | None) -> float | None:
@@ -3068,6 +3103,16 @@ class H3XPredictiveDispatchCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     async def _apply_decision(self, decision: Decision) -> None:
         """Apply the control decision through Home Assistant entity services."""
+        entity_id = str(self._option(CONF_EMS_MODE_ENTITY) or "").strip()
+        ems = self.hass.states.get(entity_id) if entity_id else None
+        if ems is None or ems.state in {STATE_UNKNOWN, STATE_UNAVAILABLE}:
+            decision.applied = False
+            decision.attributes["control_blocked_reason"] = (
+                "Pylontech reported an unrecognized EMS mode. Automatic control is paused."
+                if ems is not None and ems.state == STATE_UNKNOWN
+                else "The selected Pylontech EMS mode entity is unavailable. Automatic control is paused."
+            )
+            return
         try:
             self._stabilize_runtime_action(decision)
             if decision.action in {"charge", "discharge"} and (

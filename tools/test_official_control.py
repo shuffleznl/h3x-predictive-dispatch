@@ -107,6 +107,16 @@ class OfficialControlTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(RuntimeError, "unavailable"):
             await self.coordinator._set_ems_mode("user")
 
+    async def test_unknown_ems_pauses_before_any_device_write(self):
+        self.states["select.device"].state = "unknown"
+        decision = module.Decision(action="discharge", target_power_w=3000)
+        await self.coordinator._apply_decision(decision)
+        self.assertFalse(decision.applied)
+        self.assertEqual(decision.action, "discharge")
+        self.assertIn("unrecognized EMS mode", decision.attributes["control_blocked_reason"])
+        self.coordinator._set_soc_limits.assert_not_awaited()
+        self.assertEqual(self.calls, [])
+
     def test_reported_rating_not_grid_connection_for_percent(self):
         self.options.update(
             {
@@ -196,6 +206,10 @@ class OfficialControlTests(unittest.IsolatedAsyncioTestCase):
         self.assertAlmostEqual(self.coordinator._phase_headroom_w("charge", -2000), 2420)
         self.states["sensor.phase_c"].last_reported = now - timedelta(minutes=4)
         self.assertEqual(self.coordinator._phase_headroom_w("charge", -2000), 0)
+        self.states["sensor.pv"].state = "unavailable"
+        self.states["sun.sun"] = SimpleNamespace(state="below_horizon")
+        with patch.object(module, "autodetect_sma_pv_power", return_value=""):
+            self.assertEqual(self.coordinator._home_load_power_w(), (2000, "shelly_ac_power_balance"))
 
     def test_ocpp_status_and_two_power_streams(self):
         self.options.update(module.DEFAULTS | self.options)
@@ -239,6 +253,34 @@ class OfficialControlTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0].load_w, 2000)
         self.assertIsNone(rows[0].ev_w)
+
+        def sun_event(hass, event, day):
+            return start.replace(hour=8 if event == "sunrise" else 15, minute=0)
+
+        with patch.object(sys.modules[module.RecorderHistoryLoader.__module__], "get_astral_event_date", sun_event):
+            rows = loader._join_demand(
+                series, dict.fromkeys(("sensor.pcc", "sensor.battery", "sensor.pv"), 1.0),
+                (), "", solar_entity_id="sensor.pv",
+            )
+        self.assertEqual([row.load_w for row in rows], [2000, 2500])
+
+    async def test_weekly_import_uses_completed_hours_and_requires_coverage(self):
+        end = datetime(2026, 12, 10, tzinfo=timezone.utc)
+        entity = "sensor.shelly_import_energy"
+        stats = [
+            {"start": (end - timedelta(hours=hour)).timestamp(), "change": 2 if hour <= 168 else 1}
+            for hour in range(1, 337)
+        ]
+        recorder = SimpleNamespace(async_add_executor_job=AsyncMock(return_value={entity: stats}))
+        loader = module.RecorderHistoryLoader(self.coordinator.hass)
+        with patch.object(sys.modules[module.RecorderHistoryLoader.__module__], "get_instance", return_value=recorder):
+            result = await loader.async_load_weekly_grid_import(entity, end)
+            self.assertEqual(result["grid_import_7d_average_w"], 2000)
+            self.assertEqual(result["grid_import_week_over_week_w"], 1000)
+            recorder.async_add_executor_job.return_value = {entity: stats[:120] + stats[168:]}
+            sparse = await loader.async_load_weekly_grid_import(entity, end)
+            self.assertIsNone(sparse["grid_import_7d_average_w"])
+            self.assertIsNone(sparse["grid_import_week_over_week_w"])
 
     async def test_setup_merges_real_stored_options_without_resetting_settings(self):
         reference = {
