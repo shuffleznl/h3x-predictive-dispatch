@@ -22,12 +22,15 @@ On Home Assistant 2026.11 and later, open **Settings → Marketplace** and add `
 
 - It uses **signed Shelly grid watts + SMA AC PV watts + signed H3X battery watts** to estimate gross load. H3X discharge is positive. Recorder statistics must align across all three sources. If no balance source is configured, a separate gross-load sensor can supply history. A partial set of phases cannot stand in for the site meter.
 - The rolling quarter-hour forecast learns weekday/weekend and time-of-day patterns and exposes low, median, and high demand scenarios. Weather adjusts heating demand and the local PV forecast. A timed calendar event adds the average incremental watts over its overlap with each slot. OCPP connector status identifies charging, while active import power provides magnitude and usage history. Saved legacy EV modes remain available.
+- The default EV mode, **Detect**, treats a live Shelly load of at least **9 kW** as likely EV charging when each phase carries at least **25%** of the total after accounting for balanced battery output or charging. Other balanced three-phase appliances can produce the same signature. Select **OCPP** when the charger can report its connector status and power.
 - Every planning update solves the remaining published Nord Pool horizon using separate import and export tariffs, conversion losses, battery wear, a minimum economic margin and action-change costs. The live slot is reconciled against measured demand, PV, temperature, SOC and grid headroom. It makes sense to fill spare battery capacity with solar or inexpensive grid energy when that energy is worth more later. The optimizer keeps a usable plan during a demand spike it cannot fully offset.
 - The SOC, power, price and cycle estimates are available even with automated control disabled. Savings are modeled from the same forecast with and without dispatch. Measured battery power and current establish whether a charge command produced energy flow.
 
 ### Power and trends
 
 **Net grid** is the signed Shelly reading at the grid connection. Positive values are import and negative values are export. **Home load** estimates gross site consumption by adding solar generation and signed battery output to net grid power. An offline PV sensor is treated as zero in verified darkness. Daylight intervals with missing PV are excluded from balance training.
+
+During a confirmed PV outage, turn **Solar input** off under **Controls & diagnostics → Forecast configuration and status**. Dispatch then uses zero solar for live calculations and every forecast interval. Turn it back on when generation returns to resume the configured measurement and forecast source.
 
 The Controls & diagnostics view shows the 7-day average grid import based on the Shelly import-energy counter, the change from the previous seven days, and a 30-day chart of daily grid import power. The energy comparison uses completed Recorder hours and requires at least 80% coverage in a period. The current Shelly reading and the 15-minute average continue to govern charging headroom.
 

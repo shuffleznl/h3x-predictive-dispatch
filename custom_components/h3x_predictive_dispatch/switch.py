@@ -16,6 +16,7 @@ from .const import (
     CONF_CONTROL_ENABLED,
     CONF_DUTCH_TARIFF_ENABLED,
     CONF_PERIODIC_FULL_CHARGE_ENABLED,
+    CONF_SOLAR_INPUT_ENABLED,
     DASHBOARD_ENTITY_OBJECT_IDS,
     DOMAIN,
     NAME,
@@ -58,6 +59,13 @@ SWITCHES: tuple[H3XPredictiveDispatchSwitchDescription, ...] = (
         name="Block battery discharge while EV charging",
         icon="mdi:battery-lock",
         option_key=CONF_BLOCK_DISCHARGE_WHILE_EV_CHARGING,
+    ),
+    H3XPredictiveDispatchSwitchDescription(
+        key="solar_input_enabled",
+        translation_key="solar_input_enabled",
+        name="Solar input",
+        icon="mdi:solar-power",
+        option_key=CONF_SOLAR_INPUT_ENABLED,
     ),
 )
 

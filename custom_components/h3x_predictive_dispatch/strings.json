@@ -35,6 +35,7 @@
           "shelly_phase_c_power_entity": "Shelly Pro 3EM household-load phase C active power sensor entity",
           "grid_import_power_entity": "Shelly Pro 3EM grid total active power sensor entity (signed)",
           "solar_power_entity": "SMA Sunny Boy current PV power sensor entity",
+          "solar_input_enabled": "Solar input",
           "solar_forecast_source": "Solar forecast source",
           "solcast_api_key": "Solcast API key",
           "solcast_resource_id": "Solcast rooftop resource ID (optional for location API)",
@@ -151,6 +152,7 @@
           "shelly_phase_c_power_entity": "Shelly Pro 3EM household-load phase C active power sensor entity",
           "grid_import_power_entity": "Shelly Pro 3EM grid total active power sensor entity (signed)",
           "solar_power_entity": "SMA Sunny Boy current PV power sensor entity",
+          "solar_input_enabled": "Solar input",
           "solar_forecast_source": "Solar forecast source",
           "solcast_api_key": "Solcast API key",
           "solcast_resource_id": "Solcast rooftop resource ID (optional for location API)",
@@ -359,7 +361,8 @@
       "periodic_full_charge_enabled": {
         "name": "Periodic full charge"
       },
-      "ev_discharge_block": {"name": "Block discharge while EV charging"}
+      "ev_discharge_block": {"name": "Block discharge while EV charging"},
+      "solar_input_enabled": {"name": "Solar input"}
     },
     "number": {
       "inverter_reference_full_scale": {"name": "Inverter reference full scale"},

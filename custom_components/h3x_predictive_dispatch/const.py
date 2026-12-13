@@ -61,6 +61,9 @@ DASHBOARD_ENTITY_OBJECT_IDS = {
     "switch.ev_discharge_block": (
         "pylontech_h3x_predictive_dispatch_ev_discharge_block"
     ),
+    "switch.solar_input_enabled": (
+        "pylontech_h3x_predictive_dispatch_solar_input"
+    ),
 }
 
 CONF_NORDPOOL_CONFIG_ENTRY = "nordpool_config_entry"
@@ -102,6 +105,7 @@ CONF_GRID_IMPORT_POWER_ENTITY = "grid_import_power_entity"
 # Removed from configuration in version 3; retained only for migration cleanup.
 CONF_GRID_IMPORT_AVERAGE_POWER_ENTITY = "grid_import_average_power_entity"
 CONF_SOLAR_POWER_ENTITY = "solar_power_entity"
+CONF_SOLAR_INPUT_ENABLED = "solar_input_enabled"
 CONF_SOLAR_FORECAST_SOURCE = "solar_forecast_source"
 CONF_SOLCAST_API_KEY = "solcast_api_key"
 CONF_SOLCAST_RESOURCE_ID = "solcast_resource_id"
@@ -175,7 +179,8 @@ DEFAULT_CURRENCY = "auto"
 DEFAULT_RESOLUTION = 15
 DEFAULT_STRATEGY_PROFILE = "typical"
 DEFAULT_LOAD_FORECAST_MODE = "historical"
-DEFAULT_EV_FORECAST_MODE = "off"
+DEFAULT_EV_FORECAST_MODE = "detect"
+SHELLY_EV_DETECTION_THRESHOLD_W = 9000.0
 
 DEFAULT_EMS_MODE_ENTITY = ""
 DEFAULT_POWER_REF_ENTITY = ""
@@ -230,6 +235,7 @@ DEFAULTS = {
     CONF_SHELLY_PHASE_C_POWER_ENTITY: DEFAULT_SHELLY_PHASE_C_POWER_ENTITY,
     CONF_GRID_IMPORT_POWER_ENTITY: DEFAULT_GRID_IMPORT_POWER_ENTITY,
     CONF_SOLAR_POWER_ENTITY: DEFAULT_SOLAR_POWER_ENTITY,
+    CONF_SOLAR_INPUT_ENABLED: True,
     CONF_SOLAR_FORECAST_SOURCE: DEFAULT_SOLAR_FORECAST_SOURCE,
     CONF_SOLCAST_API_KEY: "",
     CONF_SOLCAST_RESOURCE_ID: "",

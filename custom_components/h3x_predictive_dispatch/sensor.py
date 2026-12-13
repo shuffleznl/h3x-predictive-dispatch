@@ -316,6 +316,11 @@ def _ev_discharge_status(data: dict[str, Any]) -> str:
         and not attributes.get("ev_power_sensor_available")
     ):
         return "sensor_unavailable"
+    if (
+        attributes.get("ev_forecast_mode") == "detect"
+        and not attributes.get("ev_power_sensor_available")
+    ):
+        return "shelly_unavailable"
     if attributes.get("ev_discharge_block_active"):
         return "discharge_blocked"
     if attributes.get("ocpp_input_status") == "unavailable":

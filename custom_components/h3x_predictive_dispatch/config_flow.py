@@ -101,6 +101,7 @@ from .const import (
     CONF_SHELLY_TOTAL_POWER_ENTITY,
     CONF_SOC_ENTITY,
     CONF_SOLAR_FORECAST_SOURCE,
+    CONF_SOLAR_INPUT_ENABLED,
     CONF_SOLAR_POWER_ENTITY,
     CONF_SOLCAST_API_KEY,
     CONF_SOLCAST_RESOURCE_ID,
@@ -310,6 +311,9 @@ def _schema(
             vol.Optional(
                 CONF_SOLAR_POWER_ENTITY, default=data[CONF_SOLAR_POWER_ENTITY]
             ): str,
+            vol.Optional(
+                CONF_SOLAR_INPUT_ENABLED, default=data[CONF_SOLAR_INPUT_ENABLED]
+            ): bool,
             vol.Optional(
                 CONF_SOLAR_FORECAST_SOURCE,
                 default=data[CONF_SOLAR_FORECAST_SOURCE],

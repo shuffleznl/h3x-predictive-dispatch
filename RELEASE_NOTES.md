@@ -1,4 +1,10 @@
-# Predictive Dispatch 0.3.1
+# Predictive Dispatch 0.3.2
+
+- Add a **Solar input** switch under **Controls & diagnostics → Forecast configuration and status**. Turn it off during a confirmed PV outage to use zero live and forecast solar, then turn it back on to resume the configured sources.
+- Default new installations to **Detect** EV mode. The Shelly fallback flags likely EV charging at **9 kW or more**, with at least **25% of total load on each phase** after accounting for balanced battery power. Existing EV mode selections are preserved.
+- Keep forecast and price diagnostics visible when unavailable EV telemetry blocks a discharge.
+
+## Predictive Dispatch 0.3.1
 
 - Pause automatic writes when the official EMS entity reports an unrecognized mode, and show the reason alongside the independently computed plan.
 - Use the Shelly site balance overnight when the external PV meter is offline, and retain valid nighttime demand intervals in Recorder training.

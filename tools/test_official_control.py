@@ -211,6 +211,67 @@ class OfficialControlTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(module, "autodetect_sma_pv_power", return_value=""):
             self.assertEqual(self.coordinator._home_load_power_w(), (2000, "shelly_ac_power_balance"))
 
+    async def test_solar_input_off_zeros_live_and_forecast_pv(self):
+        self.options.update(
+            module.DEFAULTS | self.options | {
+                "solar_input_enabled": False,
+                "solar_power_entity": "sensor.pv",
+                "solcast_api_key": "configured",
+            }
+        )
+        self.states["sensor.pv"] = SimpleNamespace(
+            state="2500", attributes={"unit_of_measurement": "W"}
+        )
+        self.coordinator._solar_power_model_w = Mock(side_effect=AssertionError)
+        self.assertEqual(self.coordinator._solar_power_measurement(), (0.0, "", "solar_input_disabled"))
+        bands, source, _ = self.coordinator._solar_forecast_for_slots([object()] * 2, 2500)
+        self.assertEqual(source, "solar_input_disabled")
+        self.assertEqual([(b.p10_w, b.p50_w, b.p90_w) for b in bands], [(0, 0, 0)] * 2)
+        self.assertEqual(self.coordinator._solcast_status(), "solar_input_disabled")
+        await self.coordinator._async_refresh_solcast_forecast()
+        self.assertEqual(
+            self.coordinator._solar_power_measurement(for_history=True),
+            (2500, "sensor.pv", "configured_sma_pv_power"),
+        )
+        self.options["solar_input_enabled"] = True
+        self.assertEqual(
+            self.coordinator._solar_power_measurement(),
+            (2500, "sensor.pv", "configured_sma_pv_power"),
+        )
+
+    def test_shelly_ev_detection_requires_nine_kw_across_all_phases(self):
+        now = datetime.now(timezone.utc)
+        self.options.update(
+            module.DEFAULTS | self.options | {
+                "battery_power_entity": "sensor.battery",
+                "shelly_phase_a_power_entity": "sensor.phase_a",
+                "shelly_phase_b_power_entity": "sensor.phase_b",
+                "shelly_phase_c_power_entity": "sensor.phase_c",
+            }
+        )
+        self.assertEqual(self.options["ev_forecast_mode"], "detect")
+        for key in ("battery", "phase_a", "phase_b", "phase_c"):
+            self.states[f"sensor.{key}"] = SimpleNamespace(
+                state="0", attributes={"unit_of_measurement": "W"}, last_reported=now
+            )
+
+        def set_power(battery, a, b, c):
+            for key, watts in zip(("battery", "phase_a", "phase_b", "phase_c"), (battery, a, b, c)):
+                self.states[f"sensor.{key}"].state = str(watts)
+
+        set_power(0, 3000, 3000, 3000)
+        self.assertEqual(self.coordinator._ev_measurement(), (9000, False, False))
+        set_power(3000, 2000, 2000, 2000)
+        self.assertEqual(self.coordinator._ev_measurement(), (9000, False, False))
+        set_power(-9000, 3100, 3200, 3300)
+        self.assertEqual(self.coordinator._ev_measurement(), (0, False, False))
+        set_power(0, 2999, 3000, 3000)
+        self.assertEqual(self.coordinator._ev_measurement(), (0, False, False))
+        set_power(0, 7000, 1000, 1000)
+        self.assertEqual(self.coordinator._ev_measurement(), (0, False, False))
+        self.states["sensor.phase_c"].last_reported = now - timedelta(minutes=4)
+        self.assertEqual(self.coordinator._ev_measurement(), (None, False, False))
+
     def test_ocpp_status_and_two_power_streams(self):
         self.options.update(module.DEFAULTS | self.options)
         self.options.update({
