@@ -64,6 +64,9 @@ DASHBOARD_ENTITY_OBJECT_IDS = {
     "switch.solar_input_enabled": (
         "pylontech_h3x_predictive_dispatch_solar_input"
     ),
+    "switch.heat_pump_forecast_enabled": (
+        "pylontech_h3x_predictive_dispatch_heat_pump_forecast"
+    ),
 }
 
 CONF_NORDPOOL_CONFIG_ENTRY = "nordpool_config_entry"
@@ -74,6 +77,8 @@ CONF_CONTROL_ENABLED = "control_enabled"
 CONF_STRATEGY_PROFILE = "strategy_profile"
 CONF_LOAD_FORECAST_MODE = "load_forecast_mode"
 CONF_LOAD_HISTORY_DAYS = "load_history_days"
+CONF_HEAT_PUMP_FORECAST_ENABLED = "heat_pump_forecast_enabled"
+CONF_HEAT_PUMP_POWER_ENTITY = "heat_pump_power_entity"
 CONF_EV_FORECAST_MODE = "ev_forecast_mode"
 CONF_EV_POWER_ENTITY = "ev_power_entity"
 CONF_OCPP_PRIMARY_POWER = "ocpp_primary_power"
@@ -213,6 +218,8 @@ DEFAULTS = {
     CONF_STRATEGY_PROFILE: DEFAULT_STRATEGY_PROFILE,
     CONF_LOAD_FORECAST_MODE: DEFAULT_LOAD_FORECAST_MODE,
     CONF_LOAD_HISTORY_DAYS: 28.0,
+    CONF_HEAT_PUMP_FORECAST_ENABLED: False,
+    CONF_HEAT_PUMP_POWER_ENTITY: "",
     CONF_EV_FORECAST_MODE: DEFAULT_EV_FORECAST_MODE,
     CONF_EV_POWER_ENTITY: "",
     CONF_OCPP_PRIMARY_POWER: "",

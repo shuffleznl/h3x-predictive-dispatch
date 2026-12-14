@@ -54,6 +54,8 @@ from .const import (
     CONF_EV_FORECAST_MODE,
     CONF_EV_POWER_ENTITY,
     CONF_HEATING_SENSITIVITY,
+    CONF_HEAT_PUMP_FORECAST_ENABLED,
+    CONF_HEAT_PUMP_POWER_ENTITY,
     CONF_LOAD_CALENDAR,
     CONF_OUTDOOR_TEMPERATURE_ENTITY,
     CONF_WEATHER_ENTITY,
@@ -133,9 +135,11 @@ from .const import (
 from .electrical import effective_rating_limit_w
 from .forecast import (
     ForecastBand,
+    HeatPumpForecast,
     HistoricalLoadForecaster,
     LoadForecast,
     PowerObservation,
+    forecast_heat_pump,
     time_weighted_average,
 )
 from .history import RecorderHistoryLoader
@@ -385,6 +389,7 @@ class H3XPredictiveDispatchCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if key not in {
             CONF_STRATEGY_PROFILE,
             CONF_INVERTER_FULL_SCALE_POWER_W,
+            CONF_HEAT_PUMP_FORECAST_ENABLED,
             CONF_SOLAR_INPUT_ENABLED,
         }:
             options[CONF_STRATEGY_PROFILE] = "custom"
@@ -518,7 +523,10 @@ class H3XPredictiveDispatchCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             if grid_entities and battery and pv and len(set(balance_ids)) == len(balance_ids)
             else {}
         )
-        sources = (load_entity, tuple(balance), ev_entities, outdoor, days)
+        heat_pump = self._heat_pump_power_entity()
+        if heat_pump in (*balance_ids, load_entity, *ev_entities):
+            heat_pump = ""
+        sources = (load_entity, tuple(balance), ev_entities, outdoor, heat_pump, days)
         now = dt_util.utcnow()
         if (
             sources == self._history_sources
@@ -533,6 +541,7 @@ class H3XPredictiveDispatchCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             ev_entity_ids=tuple(entity for entity in ev_entities if entity),
             outdoor_entity_id=outdoor,
             solar_entity_id=pv if balance else "",
+            heat_pump_entity_id=heat_pump,
         )
         self._history_loaded_at = now
         self._history_sources = sources
@@ -1329,6 +1338,20 @@ class H3XPredictiveDispatchCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 "solcast_status": self._solcast_status(),
                 "solcast_error": self._solcast_error,
                 "load_forecast_source": load_forecast.metrics.source,
+                "heat_pump_power_entity": self._heat_pump_power_entity() or None,
+                "heat_pump_forecast_status": (
+                    load_forecast.heat_pump.status if load_forecast.heat_pump else "disabled"
+                ),
+                "heat_pump_history_intervals": (
+                    load_forecast.heat_pump.history_intervals if load_forecast.heat_pump else 0
+                ),
+                "heat_pump_forecast_kwh": (
+                    round(sum(
+                        band.p50_w * slot.duration_hours / 1000
+                        for slot, band in zip(optimization_slots, load_forecast.heat_pump.bands)
+                    ), 3)
+                    if load_forecast.heat_pump and load_forecast.heat_pump.bands else None
+                ),
                 "load_forecast_observations": load_forecast.metrics.observations,
                 "load_forecast_days": load_forecast.metrics.days_covered,
                 "load_forecast_mae_w": (
@@ -1362,7 +1385,8 @@ class H3XPredictiveDispatchCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     else None
                 ),
                 "load_forecast": self._serialize_forecast_bands(
-                    future_slots, load_forecast.bands
+                    future_slots, load_forecast.bands,
+                    heat_pump=load_forecast.heat_pump,
                 ),
                 "solar_forecast": self._serialize_forecast_bands(
                     optimization_slots, solar_forecast
@@ -2336,18 +2360,32 @@ class H3XPredictiveDispatchCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """Build a historical load forecast with an explicit flat fallback."""
         ev_mode = str(self._option(CONF_EV_FORECAST_MODE))
         ev_threshold_w = self._ev_threshold_w(ev_mode)
-        forecaster = HistoricalLoadForecaster(
-            self._historical_observations,
-            # Shelly detection requires live phase evidence. Train on gross load.
-            ev_mode="off" if ev_mode == "detect" else ev_mode,
-            ev_threshold_w=ev_threshold_w,
-            local_timezone=dt_util.DEFAULT_TIME_ZONE,
-        )
         outdoor = str(self._option(CONF_OUTDOOR_TEMPERATURE_ENTITY)).strip()
         outdoor_state = self.hass.states.get(outdoor) if outdoor else None
         current_temp = temperature_c(
             outdoor_state.state, outdoor_state.attributes.get("unit_of_measurement")
         ) if outdoor_state else None
+        observations = self._historical_observations
+        heat_pump = None
+        heat_pump_entity = self._heat_pump_power_entity()
+        pump_live_w = self._positive_power_state_w(heat_pump_entity)
+        if self._option(CONF_HEAT_PUMP_FORECAST_ENABLED):
+            if heat_pump_entity:
+                observations, heat_pump = forecast_heat_pump(
+                    future_slots, observations, self._weather_hours,
+                    current_temperature_c=current_temp, current_power_w=pump_live_w,
+                    local_timezone=dt_util.DEFAULT_TIME_ZONE,
+                )
+            else:
+                heat_pump = HeatPumpForecast([], "unconfigured", 0)
+        pump_bands = heat_pump.bands if heat_pump else []
+        forecaster = HistoricalLoadForecaster(
+            observations,
+            # Shelly detection requires live phase evidence. Train on gross load.
+            ev_mode="off" if ev_mode == "detect" else ev_mode,
+            ev_threshold_w=ev_threshold_w,
+            local_timezone=dt_util.DEFAULT_TIME_ZONE,
+        )
         temperature_adjustments = forecaster.temperature_adjustments(
             future_slots, self._weather_hours, current_temp,
             float(self._option(CONF_HEATING_SENSITIVITY)),
@@ -2356,8 +2394,17 @@ class H3XPredictiveDispatchCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             scheduled_power_w(self._scheduled_loads, future_slots[0].start, future_slots[0].end)
             if future_slots else 0.0
         )
+        current_pump_w = 0.0
+        if pump_bands:
+            current_pump_w = pump_bands[0].p50_w if pump_live_w is None else pump_live_w
+            if pump_live_w is not None and current_load_w is not None:
+                current_pump_w = min(current_pump_w, max(current_load_w, 0.0))
+                pump_bands[0] = replace(
+                    pump_bands[0], p10_w=current_pump_w, p50_w=current_pump_w,
+                    p90_w=current_pump_w,
+                )
         baseline_w = (
-            max(current_load_w - current_planned_w, 0.0)
+            max(current_load_w - current_planned_w - current_pump_w, 0.0)
             if current_load_w is not None else None
         )
         forecast = forecaster.forecast(
@@ -2368,11 +2415,16 @@ class H3XPredictiveDispatchCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         )
         for index, slot in enumerate(future_slots):
             planned_w = scheduled_power_w(self._scheduled_loads, slot.start, slot.end)
-            if planned_w and (index > 0 or current_load_w is None):
-                band = forecast.bands[index]
+            if index == 0 and current_load_w is not None:
+                continue
+            band = forecast.bands[index]
+            pump = pump_bands[index] if pump_bands else None
+            if planned_w or pump:
                 forecast.bands[index] = replace(
-                    band, p10_w=band.p10_w + planned_w,
-                    p50_w=band.p50_w + planned_w, p90_w=band.p90_w + planned_w,
+                    band,
+                    p10_w=band.p10_w + planned_w + (pump.p10_w if pump else 0.0),
+                    p50_w=band.p50_w + planned_w + (pump.p50_w if pump else 0.0),
+                    p90_w=band.p90_w + planned_w + (pump.p90_w if pump else 0.0),
                 )
         if current_load_w is not None and forecast.bands:
             current = max(current_load_w, 0.0)
@@ -2390,7 +2442,13 @@ class H3XPredictiveDispatchCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 confidence=0.95,
                 ev_w=active_ev_w,
             )
-        return forecast
+        return replace(forecast, heat_pump=heat_pump)
+
+    def _heat_pump_power_entity(self) -> str:
+        """Return the submeter only while separate modeling is enabled."""
+        if self._option(CONF_HEAT_PUMP_FORECAST_ENABLED):
+            return str(self._option(CONF_HEAT_PUMP_POWER_ENTITY)).strip()
+        return ""
 
     @staticmethod
     def _solar_forecast_bands(
@@ -2417,6 +2475,8 @@ class H3XPredictiveDispatchCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self,
         slots: list[PriceSlot],
         bands: list[ForecastBand],
+        *,
+        heat_pump: HeatPumpForecast | None = None,
     ) -> list[dict[str, Any]]:
         """Serialize probabilistic forecasts for dashboard charts."""
         serialized: list[dict[str, Any]] = []
@@ -2429,6 +2489,7 @@ class H3XPredictiveDispatchCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             )
             midpoint = slot.start + (slot.end - slot.start) / 2
             weather_hour = weather_at(self._weather_hours, midpoint)
+            pump = heat_pump.bands[index] if heat_pump and index < len(heat_pump.bands) else None
             serialized.append(
                 {
                     **self._serialize_price_slot(slot),
@@ -2439,6 +2500,7 @@ class H3XPredictiveDispatchCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     "p50_w": round(band.p50_w, 1),
                     "p90_w": round(band.p90_w, 1),
                     "energy_kwh": round(band.p50_w * duration_h / 1000, 3),
+                    "heat_pump_w": round(pump.p50_w, 1) if pump else None,
                     "samples": band.samples,
                     "confidence": round(band.confidence, 3),
                     "ev_power_w": round(band.ev_w, 1),

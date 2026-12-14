@@ -1,4 +1,11 @@
-# Predictive Dispatch 0.3.2
+# Predictive Dispatch 0.3.3
+
+- Add a **Heat pump forecast** toggle and electrical input sensor configuration for metered heat pumps such as the DeWarmte PompMP.
+- Learn heat pump demand separately from aligned Recorder history and include it once in the whole-site forecast. Use recent operating data during commissioning and learn the weather response as the operating history grows.
+- Apply a six-hour outdoor-temperature filter for the slower response of thermally heavy buildings. Show the heat pump model, training intervals and forecast energy on the dashboard.
+- Allow forecast options to be saved when existing inverter power settings predate the current validation rules. Validate new power settings when they are edited.
+
+## Predictive Dispatch 0.3.2
 
 - Add a **Solar input** switch under **Controls & diagnostics → Forecast configuration and status**. Turn it off during a confirmed PV outage to use zero live and forecast solar, then turn it back on to resume the configured sources.
 - Default new installations to **Detect** EV mode. The Shelly fallback flags likely EV charging at **9 kW or more**, with at least **25% of total load on each phase** after accounting for balanced battery power.

@@ -32,6 +32,8 @@ On Home Assistant 2026.11 and later, open **Settings → Marketplace** and add `
 
 During a confirmed PV outage, turn **Solar input** off under **Controls & diagnostics → Forecast configuration and status**. Dispatch then uses zero solar for live calculations and every forecast interval. Turn it back on when generation returns to resume the configured measurement and forecast source.
 
+To model a metered heat pump, choose its **electrical input power** sensor, an outdoor temperature sensor, and an hourly weather entity in the integration options. Enable **Heat pump forecast** on the dashboard with the historical load model selected. The optimizer subtracts metered heat pump demand from aligned Recorder site-load samples before forecasting the two loads and combining them. It uses recent operating history during commissioning and learns a weather response once temperature and operating history cover enough conditions. A six-hour temperature filter models the slower response of a thermally heavy building without requiring thermostat set-point changes.
+
 The Controls & diagnostics view shows the 7-day average grid import based on the Shelly import-energy counter, the change from the previous seven days, and a 30-day chart of daily grid import power. The energy comparison uses completed Recorder hours and requires at least 80% coverage in a period. The current Shelly reading and the 15-minute average continue to govern charging headroom.
 
 ### Electrical limits

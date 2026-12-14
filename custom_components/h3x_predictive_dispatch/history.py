@@ -141,6 +141,7 @@ class RecorderHistoryLoader:
         ev_entity_ids: tuple[str, ...] = (),
         outdoor_entity_id: str = "",
         solar_entity_id: str = "",
+        heat_pump_entity_id: str = "",
     ) -> list[PowerObservation]:
         """Return aligned load and optional EV observations.
 
@@ -155,6 +156,8 @@ class RecorderHistoryLoader:
         start = end - timedelta(days=min(max(days, 2), 90))
         ev_sources = tuple(dict.fromkeys(ev_entity_ids))
         power_entities = set(demand_sources) | set(ev_sources)
+        if heat_pump_entity_id:
+            power_entities.add(heat_pump_entity_id)
         entity_ids = power_entities | ({outdoor_entity_id} if outdoor_entity_id else set())
         try:
             result = await get_instance(self._hass).async_add_executor_job(
@@ -178,6 +181,7 @@ class RecorderHistoryLoader:
         observations = self._join_demand(
             series, demand_sources, ev_sources, outdoor_entity_id,
             solar_entity_id=solar_entity_id,
+            heat_pump_entity_id=heat_pump_entity_id,
         )
         if observations:
             return self._aggregate_quarter_hours(observations)
@@ -206,7 +210,10 @@ class RecorderHistoryLoader:
             entity: self._raw_quarter_buckets(result.get(entity, []), self._power_factor(entity))
             for entity in entity_ids
         }
-        return self._join_demand(series, demand_sources, ev_sources, outdoor_entity_id)
+        return self._join_demand(
+            series, demand_sources, ev_sources, outdoor_entity_id,
+            heat_pump_entity_id=heat_pump_entity_id,
+        )
 
     def _join_demand(
         self,
@@ -216,6 +223,7 @@ class RecorderHistoryLoader:
         outdoor_entity_id: str,
         *,
         solar_entity_id: str = "",
+        heat_pump_entity_id: str = "",
     ) -> list[PowerObservation]:
         """Join comparable intervals, filling missing PV only in verified darkness."""
         required = [entity for entity in demand_sources if entity != solar_entity_id]
@@ -223,6 +231,7 @@ class RecorderHistoryLoader:
             return []
         aligned = set.intersection(*(set(series[entity]) for entity in required))
         daylight = {}
+        heat_pump = series.get(heat_pump_entity_id, {})
         outdoor = self._hass.states.get(outdoor_entity_id) if outdoor_entity_id else None
         outdoor_unit = outdoor.attributes.get("unit_of_measurement") if outdoor else None
         observations = []
@@ -251,7 +260,8 @@ class RecorderHistoryLoader:
             weather = series.get(outdoor_entity_id, {}).get(timestamp)
             # Convert only the outdoor stream. This entity is a temperature sensor.
             observations.append(PowerObservation(
-                dt_util.as_local(timestamp), max(demand, 0.0), ev_w, temperature_c(weather, outdoor_unit)
+                dt_util.as_local(timestamp), max(demand, 0.0), ev_w,
+                temperature_c(weather, outdoor_unit), heat_pump.get(timestamp),
             ))
         return observations
 
@@ -342,12 +352,17 @@ class RecorderHistoryLoader:
                 continue
             ev_values = [row.ev_w for row in rows if row.ev_w is not None]
             outdoor_values = [row.temperature_c for row in rows if row.temperature_c is not None]
+            heat_pump_values = [row.heat_pump_w for row in rows if row.heat_pump_w is not None]
             result.append(
                 PowerObservation(
                     timestamp=dt_util.as_local(timestamp),
                     load_w=sum(row.load_w for row in rows) / len(rows),
                     ev_w=sum(ev_values) / len(ev_values) if len(ev_values) == len(rows) else None,
                     temperature_c=sum(outdoor_values) / len(outdoor_values) if outdoor_values else None,
+                    heat_pump_w=(
+                        sum(heat_pump_values) / len(heat_pump_values)
+                        if len(heat_pump_values) == len(rows) else None
+                    ),
                 )
             )
         return result

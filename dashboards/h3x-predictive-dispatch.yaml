@@ -220,6 +220,18 @@ views:
         name: Demand model
       - type: attribute
         entity: sensor.pylontech_h3x_predictive_dispatch_decision
+        attribute: heat_pump_forecast_status
+        name: Heat pump model
+      - type: attribute
+        entity: sensor.pylontech_h3x_predictive_dispatch_decision
+        attribute: heat_pump_history_intervals
+        name: Heat pump training intervals
+      - type: attribute
+        entity: sensor.pylontech_h3x_predictive_dispatch_decision
+        attribute: heat_pump_forecast_kwh
+        name: Heat pump forecast (kWh)
+      - type: attribute
+        entity: sensor.pylontech_h3x_predictive_dispatch_decision
         attribute: solar_forecast_source
         name: PV model
 - title: Controls & diagnostics
@@ -288,6 +300,8 @@ views:
       title: Forecast configuration and status
       show_header_toggle: false
       entities:
+      - entity: switch.pylontech_h3x_predictive_dispatch_heat_pump_forecast
+        name: Heat pump forecast
       - entity: switch.pylontech_h3x_predictive_dispatch_solar_input
         name: Solar input
       - entity: select.pylontech_h3x_predictive_dispatch_solar_forecast_source

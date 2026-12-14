@@ -14,6 +14,7 @@ package.__path__ = [str(ROOT / "custom_components/h3x_predictive_dispatch")]
 sys.modules[package.__name__] = package
 module = importlib.import_module(package.__name__ + ".coordinator")
 integration_setup = importlib.import_module(package.__name__ + ".__init__")
+config_flow = importlib.import_module(package.__name__ + ".config_flow")
 
 
 class OfficialControlTests(unittest.IsolatedAsyncioTestCase):
@@ -238,6 +239,91 @@ class OfficialControlTests(unittest.IsolatedAsyncioTestCase):
             self.coordinator._solar_power_measurement(),
             (2500, "sensor.pv", "configured_sma_pv_power"),
         )
+
+    def test_forecast_edit_accepts_existing_inverter_settings(self):
+        stored = module.DEFAULTS | {
+            "inverter_full_scale_power_w": 15000.0,
+            "peak_power_w": 17500.0,
+        }
+        updated = stored | {"heat_pump_power_entity": "sensor.pump"}
+        self.assertNotIn(
+            "inverter_full_scale_power_w",
+            config_flow._validate_user_input(updated, current=stored),
+        )
+        self.assertIn("inverter_full_scale_power_w", config_flow._validate_user_input(updated))
+        self.assertIn(
+            "inverter_full_scale_power_w",
+            config_flow._validate_user_input(updated | {"peak_power_w": 18000.0}, current=stored),
+        )
+
+    def test_heat_pump_forecast_counts_metered_load_once(self):
+        start = datetime(2026, 12, 12, tzinfo=timezone.utc)
+        self.options.update(
+            module.DEFAULTS | self.options | {
+                "heat_pump_forecast_enabled": True,
+                "heat_pump_power_entity": "sensor.pump",
+            }
+        )
+        self.states["sensor.pump"] = SimpleNamespace(
+            state="0.7", attributes={"unit_of_measurement": "kW"}
+        )
+        self.coordinator._weather_hours = []
+        self.coordinator._scheduled_loads = []
+        self.coordinator._historical_observations = [
+            module.PowerObservation(
+                start + timedelta(minutes=15 * index),
+                3000 + (700 if index >= 190 else 0),
+                heat_pump_w=700 if index >= 190 else 0,
+            )
+            for index in range(202)
+        ]
+        now = start + timedelta(minutes=15 * 202)
+        slots = [
+            module.PriceSlot(now + timedelta(minutes=15 * index),
+                             now + timedelta(minutes=15 * (index + 1)), 0.1)
+            for index in range(16)
+        ]
+        forecast = self.coordinator._forecast_load(slots, 3700, None)
+        self.assertEqual(forecast.heat_pump.status, "recent_history")
+        self.assertEqual(forecast.heat_pump.history_intervals, 12)
+        self.assertTrue(all(b.p50_w == 700 for b in forecast.heat_pump.bands))
+        self.assertTrue(all(b.p50_w == 3700 for b in forecast.bands))
+        self.options["heat_pump_forecast_enabled"] = False
+        aggregate = self.coordinator._forecast_load(slots, 3700, None)
+        self.assertIsNone(aggregate.heat_pump)
+        self.assertEqual(aggregate.bands[0].p50_w, 3700)
+
+    def test_heat_pump_learns_a_delayed_weather_response(self):
+        start = datetime(2026, 12, 1, tzinfo=timezone.utc)
+        history = []
+        for day in range(10):
+            temperature = 3.0 if day < 5 else 11.0
+            pump = 1300 if day < 5 else 450
+            for index in range(96):
+                time = start + timedelta(days=day, minutes=15 * index)
+                history.append(module.PowerObservation(
+                    time, 2500 + pump, temperature_c=temperature, heat_pump_w=pump
+                ))
+        now = start + timedelta(days=10)
+        slots = [
+            module.PriceSlot(now + timedelta(hours=index), now + timedelta(hours=index + 1), 0.1)
+            for index in range(18)
+        ]
+
+        def forecast(temperature):
+            weather = [module.WeatherHour(slot.start, temperature, None) for slot in slots]
+            return module.forecast_heat_pump(
+                slots, history, weather, current_temperature_c=11,
+                current_power_w=450, local_timezone=timezone.utc,
+            )
+
+        baseline, warm = forecast(11)
+        _, cold = forecast(3)
+        self.assertTrue(all(row.load_w == 2500 for row in baseline))
+        self.assertEqual(cold.status, "weather_adjusted")
+        self.assertAlmostEqual(cold.bands[0].p50_w, warm.bands[0].p50_w)
+        self.assertGreater(cold.bands[-1].p50_w, warm.bands[-1].p50_w)
+        self.assertLessEqual(cold.bands[-1].p90_w, 1300)
 
     def test_shelly_ev_detection_requires_nine_kw_across_all_phases(self):
         now = datetime.now(timezone.utc)

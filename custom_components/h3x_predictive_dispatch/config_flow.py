@@ -51,6 +51,8 @@ from .const import (
     CONF_EV_FORECAST_MODE,
     CONF_EV_POWER_ENTITY,
     CONF_HEATING_SENSITIVITY,
+    CONF_HEAT_PUMP_FORECAST_ENABLED,
+    CONF_HEAT_PUMP_POWER_ENTITY,
     CONF_LOAD_CALENDAR,
     CONF_OCPP_PRIMARY_POWER,
     CONF_OCPP_PRIMARY_STATUS,
@@ -199,7 +201,7 @@ class H3XPredictiveDispatchOptionsFlow(config_entries.OptionsFlow):
             user_input = _normalize_resolution(user_input)
             user_input = _apply_module_count_settings(user_input)
             user_input = _apply_profile_when_changed(user_input, current)
-            errors = _validate_user_input(user_input)
+            errors = _validate_user_input(user_input, current=current)
             if not errors:
                 return self.async_create_entry(title="", data=user_input)
 
@@ -245,6 +247,13 @@ def _schema(
             vol.Optional(
                 CONF_LOAD_HISTORY_DAYS, default=data[CONF_LOAD_HISTORY_DAYS]
             ): vol.All(vol.Coerce(float), vol.Range(min=2.0, max=90.0)),
+            vol.Optional(
+                CONF_HEAT_PUMP_FORECAST_ENABLED,
+                default=data[CONF_HEAT_PUMP_FORECAST_ENABLED],
+            ): bool,
+            vol.Optional(
+                CONF_HEAT_PUMP_POWER_ENTITY, default=data[CONF_HEAT_PUMP_POWER_ENTITY]
+            ): EntitySelector(EntitySelectorConfig(domain="sensor", device_class="power")),
             **{
                 vol.Optional(key, default=data[key]): str
                 for key in (
@@ -657,7 +666,9 @@ def _apply_module_count_settings(data: dict[str, Any]) -> dict[str, Any]:
     return updated
 
 
-def _validate_user_input(data: dict[str, Any]) -> dict[str, str]:
+def _validate_user_input(
+    data: dict[str, Any], *, current: dict[str, Any] | None = None
+) -> dict[str, str]:
     """Validate cross-field constraints."""
     errors: dict[str, str] = {}
     domains = {
@@ -666,6 +677,7 @@ def _validate_user_input(data: dict[str, Any]) -> dict[str, str]:
         CONF_OCPP_VISITOR_POWER: "sensor",
         CONF_OCPP_VISITOR_STATUS: "sensor",
         CONF_OUTDOOR_TEMPERATURE_ENTITY: "sensor",
+        CONF_HEAT_PUMP_POWER_ENTITY: "sensor",
         CONF_WEATHER_ENTITY: "weather",
         CONF_LOAD_CALENDAR: "calendar",
     }
@@ -722,7 +734,11 @@ def _validate_user_input(data: dict[str, Any]) -> dict[str, str]:
         )
     if peak < continuous:
         errors[CONF_PEAK_POWER_W] = "peak_below_continuous"
-    if full_scale < peak:
+    power_settings_changed = current is None or any(
+        float(current.get(key, DEFAULTS[key])) != float(data[key])
+        for key in (CONF_INVERTER_FULL_SCALE_POWER_W, CONF_PEAK_POWER_W)
+    )
+    if full_scale < peak and power_settings_changed:
         errors[CONF_INVERTER_FULL_SCALE_POWER_W] = "full_scale_below_peak"
 
     return errors

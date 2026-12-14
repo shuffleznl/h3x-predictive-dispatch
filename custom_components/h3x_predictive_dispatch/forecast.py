@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import math
 from collections.abc import Iterable
-from dataclasses import dataclass
-from datetime import datetime, tzinfo
+from dataclasses import dataclass, replace
+from datetime import datetime, timedelta, tzinfo
 from statistics import median
 from typing import Protocol
 
@@ -27,6 +27,7 @@ class PowerObservation:
     load_w: float
     ev_w: float | None = None
     temperature_c: float | None = None
+    heat_pump_w: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,6 +60,109 @@ class LoadForecast:
 
     bands: list[ForecastBand]
     metrics: ForecastMetrics
+    heat_pump: HeatPumpForecast | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class HeatPumpForecast:
+    """Separately modeled electricity demand included in the site total."""
+
+    bands: list[ForecastBand]
+    status: str
+    history_intervals: int
+
+
+def forecast_heat_pump(
+    slots: list[TimeSlot],
+    observations: list[PowerObservation],
+    weather: list[WeatherHour],
+    *,
+    current_temperature_c: float | None,
+    current_power_w: float | None,
+    local_timezone: tzinfo,
+) -> tuple[list[PowerObservation], HeatPumpForecast]:
+    """Split metered demand before forecasting it and the residual house load."""
+    baseline = []
+    pump = []
+    for row in observations:
+        if row.heat_pump_w is None or row.heat_pump_w < 0:
+            continue
+        power_w = min(row.heat_pump_w, row.load_w)
+        baseline.append(replace(row, load_w=row.load_w - power_w))
+        # Ignore idle readings before the first meaningful commissioning draw.
+        if pump or power_w >= 50:
+            pump.append(replace(row, load_w=power_w, ev_w=None))
+    count = len(pump)
+    if not slots or len(baseline) < 96 or count < 8:
+        return observations, HeatPumpForecast([], "learning", count)
+
+    latest = pump[-1].timestamp
+    recent = [row.load_w for row in pump if row.timestamp >= latest - timedelta(hours=24)]
+    if count < 96:
+        # Start with a recent average until there is enough data for a daily profile.
+        low = _percentile(recent, 10)
+        middle = sum(recent) / len(recent)
+        high = _percentile(recent, 90)
+        band = ForecastBand(min(low, middle), middle, max(high, middle), count, 0.25)
+        return baseline, HeatPumpForecast([band] * len(slots), "recent_history", count)
+
+    anchor = slots[0].start
+    temperatures = {
+        row.timestamp: row.temperature_c
+        for row in observations if row.temperature_c is not None
+    }
+    relevant_weather = [
+        replace(hour, start=max(hour.start, anchor))
+        for hour in weather if hour.start + timedelta(hours=1) > anchor
+    ]
+    for hour in relevant_weather:
+        if hour.temperature_c is not None:
+            temperatures[hour.start] = hour.temperature_c
+    if current_temperature_c is not None:
+        temperatures[anchor] = current_temperature_c
+    effective = _smooth_outdoor_temperatures(temperatures)
+    forecaster = HistoricalLoadForecaster(
+        [replace(row, temperature_c=effective.get(row.timestamp)) for row in pump],
+        ev_mode="off",
+        local_timezone=local_timezone,
+    )
+    adjustments = (
+        forecaster.temperature_adjustments(
+            slots,
+            [replace(hour, temperature_c=effective.get(hour.start)) for hour in relevant_weather],
+            effective.get(anchor),
+            0.0,
+        )
+        if latest - pump[0].timestamp >= timedelta(days=3) else None
+    )
+    model = forecaster.forecast(
+        slots,
+        current_load_w=current_power_w if current_power_w is not None else median(recent),
+        temperature_adjustments_w=adjustments,
+    )
+    limit = max(row.load_w for row in pump)
+    bands = [
+        replace(band, p10_w=min(band.p10_w, limit), p50_w=min(band.p50_w, limit),
+                p90_w=min(band.p90_w, limit))
+        for band in model.bands
+    ]
+    status = "weather_adjusted" if adjustments and any(adjustments) else "historical"
+    return baseline, HeatPumpForecast(bands, status, count)
+
+
+def _smooth_outdoor_temperatures(temperatures: dict[datetime, float]) -> dict[datetime, float]:
+    """Filter outdoor temperatures with a six-hour thermal response."""
+    result: dict[datetime, float] = {}
+    previous: datetime | None = None
+    for timestamp, temperature in sorted(temperatures.items(), key=lambda row: row[0].timestamp()):
+        if previous is None:
+            result[timestamp] = temperature
+        else:
+            elapsed = timestamp.timestamp() - previous.timestamp()
+            weight = math.exp(-elapsed / (6 * 3600))
+            result[timestamp] = weight * result[previous] + (1 - weight) * temperature
+        previous = timestamp
+    return result
 
 
 def _percentile(values: list[float], percentile: float) -> float:

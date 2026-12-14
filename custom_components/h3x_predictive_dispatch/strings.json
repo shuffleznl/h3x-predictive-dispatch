@@ -13,6 +13,8 @@
           "strategy_profile": "Strategy profile",
           "load_forecast_mode": "Load forecast mode",
           "load_history_days": "Load history window days",
+          "heat_pump_forecast_enabled": "Heat pump forecast",
+          "heat_pump_power_entity": "Heat pump electrical input power sensor",
           "ocpp_primary_power": "OCPP primary charger active import power",
           "ocpp_primary_status": "OCPP primary connector status",
           "ocpp_visitor_power": "OCPP visitor charger active import power",
@@ -130,6 +132,8 @@
           "strategy_profile": "Strategy profile",
           "load_forecast_mode": "Load forecast mode",
           "load_history_days": "Load history window days",
+          "heat_pump_forecast_enabled": "Heat pump forecast",
+          "heat_pump_power_entity": "Heat pump electrical input power sensor",
           "ocpp_primary_power": "OCPP primary charger active import power",
           "ocpp_primary_status": "OCPP primary connector status",
           "ocpp_visitor_power": "OCPP visitor charger active import power",
@@ -362,7 +366,8 @@
         "name": "Periodic full charge"
       },
       "ev_discharge_block": {"name": "Block discharge while EV charging"},
-      "solar_input_enabled": {"name": "Solar input"}
+      "solar_input_enabled": {"name": "Solar input"},
+      "heat_pump_forecast_enabled": {"name": "Heat pump forecast"}
     },
     "number": {
       "inverter_reference_full_scale": {"name": "Inverter reference full scale"},
